@@ -18,32 +18,6 @@
   <meta name="apple-mobile-web-app-title" content="BC Equipment">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
-  <!-- Google Places Autocomplete -->
-  <script>
-    window.initAutocomplete = function() {
-      const input = document.getElementById("co-location");
-      if (!input || !window.google?.maps?.places) return;
-      const ac = new google.maps.places.Autocomplete(input, {
-        types: ["geocode"],
-        componentRestrictions: { country: "us" }
-      });
-      ac.addListener("place_changed", function() {
-        const place = ac.getPlace();
-        if (place && place.formatted_address) input.value = place.formatted_address;
-      });
-    };
-  </script>
-  <script>
-    // Address suggestions on the Location box are OFF until this project gets its own Google Maps key.
-    // Paste the key between the quotes to turn them on. Left blank, Location is a normal text box.
-    window.GOOGLE_MAPS_KEY = "";
-    if (window.GOOGLE_MAPS_KEY) {
-      var mapsScript = document.createElement("script");
-      mapsScript.src = "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(window.GOOGLE_MAPS_KEY) + "&libraries=places&loading=async&callback=initAutocomplete";
-      mapsScript.async = true;
-      document.head.appendChild(mapsScript);
-    }
-  </script>
   <script>
     function loadScript(urls, idx) {
       if (idx >= urls.length) { console.error("All jsQR CDNs failed"); return; }
@@ -358,6 +332,7 @@
       }
       loadEquipment();
       loadMyCalls();
+      startAddressSuggestions();   // address suggestions, if a Google Maps key has been saved in Settings
       // Check profile completeness
       getDoc(doc(db,"users",currentUser.uid)).then(snap => {
         const d = snap.data() || {};
@@ -1646,9 +1621,6 @@
         showToast("Request #"+callNumber+" updated.");
       };
       modal.style.display = "flex";
-
-      // Init autocomplete on location field
-      setTimeout(() => { if (window.initAutocomplete) window.initAutocomplete(); }, 100);
     };
 
     window.showAddToCall = function(callId) {
@@ -2921,7 +2893,8 @@
               EDITED:"log-edited", DELETED:"log-deleted",
               USER_ADDED:"log-added", USER_EDITED:"log-edited", USER_REMOVED:"log-deleted",
               IDS_GENERATED:"log-added", FORCE_CLOSED:"log-edited",
-              LOCATION_ADDED:"log-added", LOCATION_EDITED:"log-edited", LOCATION_REMOVED:"log-deleted"
+              LOCATION_ADDED:"log-added", LOCATION_EDITED:"log-edited", LOCATION_REMOVED:"log-deleted",
+              ADDRESS_SUGGESTIONS_ON:"log-added", ADDRESS_SUGGESTIONS_OFF:"log-deleted"
             }[data.action] || "";
             const row = document.createElement("div");
             row.className = "log-row "+cls;
@@ -3590,6 +3563,254 @@
       modal.style.display = "flex";
     };
 
+    // ── ADDRESS SUGGESTIONS (Google Maps) ─────────────────────────
+    // As an address is typed, Google suggests complete addresses to choose from. This needs a Google Maps key.
+    // The key is not in this file. An Admin pastes it in Settings and it is kept in the database (settings/maps),
+    // where only signed-in, approved people can read it. With no key saved, the address boxes are ordinary text
+    // boxes and Google is never contacted.
+    const ADDRESS_BOXES = ["co-location", "ec-location", "loc-new-details", "loc-edit-details"];
+    let _mapsKey = "";               // the key saved in Settings ("" = address suggestions are off)
+    let _mapsKeyError = "";          // why the saved key could not be read, when it could not
+    let _mapsLoad = null;            // set once Google Maps has been asked for; it can be loaded once per page, with one key
+    let _mapsLoadedKey = "";
+    let _mapsLib = null;             // Google's "places" library, once it has arrived
+    let _mapsLoadFailed = false;     // the Google Maps file could not be fetched
+    let _mapsRefused = false;        // Google would not accept the key for this website
+    let _mapsOlder = false;          // true once the newer Places service has refused and the older one answered instead
+    let _mapsOldService = null, _mapsOldPlaces = null;
+    let _mapsToken = null;           // groups the typing of one address into one session, which is how Google bills it
+    let _mapsTests = 0;
+    let _mapsFails = 0;              // times in a row Google would not answer; after three, the boxes stop asking
+
+    async function startAddressSuggestions() {
+      try {
+        const snap = await getDoc(doc(db, "settings", "maps"));
+        _mapsKey = snap.exists() ? String(snap.data().key || "").trim() : "";
+        _mapsKeyError = "";
+      } catch (e) { _mapsKey = ""; _mapsKeyError = e.code || e.message || "error"; }
+      if (!_mapsKey) return;
+      loadGoogleMaps();
+      ADDRESS_BOXES.forEach(id => attachAddressSuggest(document.getElementById(id)));
+    }
+
+    function loadGoogleMaps() {
+      if (_mapsLoad) return _mapsLoad;
+      _mapsLoadedKey = _mapsKey;
+      _mapsLoad = new Promise(resolve => {
+        // Google calls this when it will not accept the key on this website. It can come after the first answers,
+        // so if Settings is open, its line is checked again.
+        window.gm_authFailure = () => {
+          _mapsRefused = true;
+          const line = document.getElementById("maps-status");
+          if (line && line.offsetParent !== null) window.testMapsKey();
+        };
+        window.__bcMapsReady = async () => {
+          try { _mapsLib = await google.maps.importLibrary("places"); _mapsLoadFailed = false; } catch (e) { _mapsLoadFailed = true; }
+          resolve();
+        };
+        const s = document.createElement("script");
+        s.src = "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(_mapsKey) + "&libraries=places&loading=async&callback=__bcMapsReady";
+        s.async = true;
+        s.onerror = () => { _mapsLoadFailed = true; resolve(); };
+        document.head.appendChild(s);
+        setTimeout(() => { if (!_mapsLib) { _mapsLoadFailed = true; resolve(); } }, 15000);     // do not wait for ever
+      });
+      return _mapsLoad;
+    }
+
+    const predictionText = p => { const t = p && p.text; return t ? (typeof t.text === "string" ? t.text : String(t)) : ""; };
+    const mapsSession = () => _mapsToken || (_mapsToken = _mapsLib.AutocompleteSessionToken ? new _mapsLib.AutocompleteSessionToken() : null);
+
+    // Google's older Places service. Only Google projects that already had it can use it.
+    function olderSuggestions(typed, session) {
+      return new Promise((resolve, reject) => {
+        if (!_mapsLib.AutocompleteService) { reject(new Error("not available")); return; }
+        const giveUp = setTimeout(() => reject(new Error("no answer")), 8000);
+        const service = _mapsOldService || (_mapsOldService = new _mapsLib.AutocompleteService());
+        const request = { input: typed, types: ["geocode"], componentRestrictions: { country: "us" } };
+        const token = session ? mapsSession() : null;
+        if (token) request.sessionToken = token;
+        service.getPlacePredictions(request, (list, status) => {
+          clearTimeout(giveUp);
+          if (status === "OK") resolve((list || []).slice(0, 5).map(p => ({ text: p.description, pick: () => olderFullAddress(p, token) })));
+          else if (status === "ZERO_RESULTS") resolve([]);
+          else reject(new Error(String(status)));
+        });
+      });
+    }
+    function olderFullAddress(p, token) {
+      _mapsToken = null;             // choosing an address ends the session
+      return new Promise(resolve => {
+        const giveUp = setTimeout(() => resolve(p.description), 8000);
+        try {
+          const places = _mapsOldPlaces || (_mapsOldPlaces = new _mapsLib.PlacesService(document.createElement("div")));
+          const request = { placeId: p.place_id, fields: ["formatted_address"] };
+          if (token) request.sessionToken = token;
+          places.getDetails(request, (place, status) => { clearTimeout(giveUp); resolve(status === "OK" && place && place.formatted_address ? place.formatted_address : p.description); });
+        } catch (e) { clearTimeout(giveUp); resolve(p.description); }
+      });
+    }
+
+    // Up to five suggestions for what has been typed. Each is { text, pick }: pick() gives the full address for the box.
+    // session=false is for the Settings test, which is not somebody typing an address.
+    async function addressSuggestions(typed, session = true) {
+      if (!_mapsLib) return [];
+      if (_mapsOlder) return olderSuggestions(typed, session);
+      try {
+        if (!_mapsLib.AutocompleteSuggestion) throw new Error("the newer Places service is not available");
+        const request = { input: typed, includedRegionCodes: ["us"], region: "us" };
+        const token = session ? mapsSession() : null;
+        if (token) request.sessionToken = token;
+        const { suggestions } = await _mapsLib.AutocompleteSuggestion.fetchAutocompleteSuggestions(request);
+        return (suggestions || []).map(s => s.placePrediction).filter(p => predictionText(p)).slice(0, 5).map(p => ({
+          text: predictionText(p),
+          pick: async () => {
+            // The full address, with its ZIP code. Asking for it also ends the session with Google.
+            _mapsToken = null;
+            let full = "";
+            try { const place = p.toPlace(); await place.fetchFields({ fields: ["formattedAddress"] }); full = place.formattedAddress || ""; } catch (e) { full = ""; }
+            if (!full) return predictionText(p);
+            // Google also suggests businesses and places by name (a hospital, a care center). For one of those,
+            // keep its name in front of its street address. Anything else gets the address alone.
+            const types = Array.isArray(p.types) ? p.types : [];
+            const name = p.mainText ? (typeof p.mainText.text === "string" ? p.mainText.text : String(p.mainText)) : "";
+            const byName = types.includes("establishment") || types.includes("point_of_interest");
+            return byName && name && !full.toLowerCase().includes(name.toLowerCase()) ? name + ", " + full : full;
+          }
+        }));
+      } catch (newer) {
+        // The newer Places service is not switched on for this key. Try the older one before giving up.
+        try { const list = await olderSuggestions(typed, session); _mapsOlder = true; return list; }
+        catch (older) { throw newer; }
+      }
+    }
+
+    // Puts the list of suggestions under one address box.
+    function attachAddressSuggest(input) {
+      if (!input || input.dataset.addr) return;
+      input.dataset.addr = "1";
+      input.setAttribute("autocomplete", "off");
+      input.setAttribute("aria-autocomplete", "list");
+      const host = input.parentElement;
+      host.classList.add("addr-host");
+      const box = document.createElement("div");
+      box.className = "addr-suggest"; box.style.display = "none"; box.setAttribute("role", "listbox");
+      host.appendChild(box);
+      let options = [], active = -1, wanted = 0, timer = null, chosen = "";
+      const close = () => { clearTimeout(timer); wanted++; box.style.display = "none"; box.innerHTML = ""; options = []; active = -1; };
+      // If the list runs off the bottom of the screen (or of a pop-up window), move things up, but never so far that
+      // the box being typed in goes off the top.
+      const reveal = () => {
+        try {
+          const vv = window.visualViewport;
+          let top = vv ? vv.offsetTop : 0, bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+          const scroller = input.closest(".modal-box");
+          if (scroller) { const r = scroller.getBoundingClientRect(); top = Math.max(top, r.top); bottom = Math.min(bottom, r.bottom); }
+          const over = box.getBoundingClientRect().bottom + 8 - bottom;
+          const room = input.getBoundingClientRect().top - 8 - top;
+          const move = Math.min(over, room);
+          if (move > 0) { if (scroller) scroller.scrollTop += move; else window.scrollBy(0, move); }
+        } catch (e) {}
+      };
+      const paint = () => {
+        // Google's rules: its suggestions are set apart in their own box and marked "Google Maps".
+        box.innerHTML = options.map((o, i) => '<div class="addr-opt' + (i === active ? " on" : "") + '" role="option" data-i="' + i + '">' + escH(o.text) + '</div>').join("") +
+          '<div class="addr-attr" translate="no">Google Maps</div>';
+        if (!options.length) { box.style.display = "none"; return; }
+        box.style.left = input.offsetLeft + "px";
+        box.style.top = (input.offsetTop + input.offsetHeight) + "px";
+        box.style.width = input.offsetWidth + "px";
+        box.style.display = "block";
+        reveal();
+      };
+      const choose = async i => {
+        const o = options[i];
+        if (!o) return;
+        close();
+        input.value = o.text; chosen = o.text;
+        let full = "";
+        try { full = await o.pick(); } catch (e) { full = ""; }
+        if (full && input.value === o.text) { input.value = full; chosen = full; }   // unless they have gone on typing meanwhile
+      };
+      input.addEventListener("input", () => {
+        clearTimeout(timer);
+        const typed = input.value.trim();
+        if (typed.length < 3 || typed === chosen || !_mapsKey || !_mapsLib || _mapsRefused || _mapsFails >= 3) { close(); return; }
+        timer = setTimeout(async () => {
+          const mine = ++wanted;
+          let list = [];
+          try { list = await addressSuggestions(typed); _mapsFails = 0; } catch (e) { list = []; _mapsFails++; }
+          if (mine !== wanted || document.activeElement !== input) return;     // they have typed on, or left the box
+          options = list; active = -1; paint();
+        }, 250);
+      });
+      input.addEventListener("keydown", e => {
+        if (!options.length) return;
+        if (e.key === "ArrowDown") { e.preventDefault(); active = (active + 1) % options.length; paint(); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); active = (active - 1 + options.length) % options.length; paint(); }
+        else if (e.key === "Enter" && active >= 0) { e.preventDefault(); choose(active); }
+        else if (e.key === "Escape") { e.stopPropagation(); close(); }
+      });
+      input.addEventListener("blur", () => { _mapsToken = null; setTimeout(close, 180); });   // leaving the box ends the session
+      box.addEventListener("mousedown", e => e.preventDefault());        // keeps the cursor in the box while a suggestion is pressed
+      box.addEventListener("click", e => { const opt = e.target.closest(".addr-opt"); if (opt) choose(Number(opt.dataset.i)); });
+    }
+    // Two of the address boxes live in pop-up windows that are made afresh each time, so each is set up when it is first used.
+    document.addEventListener("focusin", e => { if (_mapsKey && e.target && ADDRESS_BOXES.includes(e.target.id)) attachAddressSuggest(e.target); });
+
+    // Settings: the key, and whether Google accepts it
+    const mapsSay = (kind, text) => { const el = document.getElementById("maps-status"); if (el) { el.className = "maps-status " + kind; el.textContent = text; } };
+    window.showMapsKeySettings = async function() {
+      const box = document.getElementById("maps-key");
+      if (!box) return;
+      await startAddressSuggestions();      // read the key again, in case another Admin has changed it
+      if (document.activeElement !== box) box.value = _mapsKey;
+      window.testMapsKey();
+    };
+    window.testMapsKey = async function(saved) {
+      const mine = ++_mapsTests;
+      const start = saved === true ? "Saved. " : "";
+      const say = (kind, text) => { if (mine === _mapsTests) mapsSay(kind, start + text); };      // only the latest check may speak
+      if (_mapsKeyError) { say("bad", "Could not read the saved key from the database: " + _mapsKeyError); return; }
+      if (!_mapsKey) { say("off", "Off. No key is saved, so the address boxes are ordinary text boxes."); return; }
+      if (_mapsLoad && _mapsLoadedKey !== _mapsKey) { say("wait", "The key has been changed. Reload this page to start using the new one."); return; }
+      say("wait", "Checking with Google\u2026");
+      await loadGoogleMaps();
+      if (_mapsLoadFailed || !_mapsLib) { say("bad", "Not working: Google Maps could not be loaded. Check the internet connection, then reload this page."); return; }
+      let list = null, said = "";
+      try { list = await addressSuggestions("1 Main St", false); } catch (e) { said = String((e && e.message) || e).slice(0, 300); }
+      if (list === null && !_mapsRefused) await new Promise(r => setTimeout(r, 800));      // give Google a moment to say it refused the key
+      if (list !== null && !_mapsRefused) { _mapsFails = 0; say("ok", "Working" + (_mapsOlder ? ", through Google's older Places service" : "") + "." + (list.length ? " Example: " + list[0].text : "")); return; }
+      _mapsFails = 3;                // known not to work: the address boxes stop asking until a test succeeds or the page is reloaded
+      const google = said ? " Google said: " + said : "";
+      const slow = " Google can take a few minutes to apply a change.";
+      if (_mapsRefused) say("bad", "Not working: Google refused this key on this website. In Google Cloud, open the key and check that " + location.origin + " is listed under Website restrictions, and that Maps JavaScript API is switched on and allowed for the key. Then reload this page." + slow + google);
+      else if (/refer+er/i.test(said)) say("bad", "Not working: Google refused this key for this website. In Google Cloud, open the key and add " + location.origin + " under Website restrictions. Then press Test." + slow + google);
+      else if (/not valid|invalid/i.test(said)) say("bad", "Not working: Google says this key is not valid. Check that the whole key was pasted." + google);
+      else say("bad", "Not working: the key loaded, but Google would not give address suggestions. In Google Cloud, switch on Places API (New) in the key's project. If the key has API restrictions, add Places API (New) to them. Then press Test." + slow + google);
+    };
+    window.saveMapsKey = async function() {
+      const box = document.getElementById("maps-key");
+      const key = box.value.trim();
+      const sayNow = (kind, text) => { _mapsTests++; mapsSay(kind, text); };
+      if (key && !/^[A-Za-z0-9_-]{20,100}$/.test(key)) { sayNow("bad", "That does not look like a Google Maps key. A key is one unbroken run of letters, digits, dashes and underscores, usually 39 long and starting with AIza."); return; }
+      if (key === _mapsKey && !_mapsKeyError) { window.testMapsKey(); return; }
+      try {
+        await setDoc(doc(db, "settings", "maps"), { key, updatedAt: serverTimestamp(), updatedBy: currentUser.displayName || currentUser.email });
+        await addLog({ action: key ? "ADDRESS_SUGGESTIONS_ON" : "ADDRESS_SUGGESTIONS_OFF", equipmentName: key ? "Google Maps key saved" : "Google Maps key removed", userId: currentUser.uid, userName: currentUser.displayName || currentUser.email });
+      } catch (e) { sayNow("bad", "Could not save the key: " + (e.code || e.message)); return; }
+      _mapsKey = key; _mapsKeyError = "";
+      box.value = key;
+      if (_mapsLoad && _mapsLoadedKey !== key) {
+        // Google Maps is already loaded with the earlier key, and it can only be loaded once per page.
+        sayNow("wait", key ? "Saved. Reloading the page to start using the new key\u2026" : "Saved. Reloading the page to switch address suggestions off\u2026");
+        setTimeout(() => location.reload(), 1500);
+        return;
+      }
+      if (key) ADDRESS_BOXES.forEach(id => attachAddressSuggest(document.getElementById(id)));
+      window.testMapsKey(true);
+    };
+
     // ── FULL BACKUP (admin) ──────────────────────────────────────
     const BACKUP_COLLECTIONS = ["users","equipment","calls","log","deletedAuthEmails","memberEmails","settings"];
     function toPlain(v) {
@@ -4136,6 +4357,15 @@
     #first-setup .fs-hint{font-size:.74rem;color:var(--muted);margin:-6px 0 12px;}
     #first-setup .fs-err{font-size:.84rem;color:var(--red);min-height:18px;margin:4px 0 10px;line-height:1.4;}
 
+    /* ADDRESS SUGGESTIONS (Google Maps) */
+    .addr-host{position:relative;}
+    .addr-suggest{position:absolute;left:0;top:100%;width:100%;box-sizing:border-box;z-index:60;margin-top:4px;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 26px rgba(0,0,0,.18);overflow:hidden;text-align:left;}
+    .addr-opt{padding:10px 12px;overflow-wrap:anywhere;font-family:'Barlow',sans-serif;font-size:.92rem;font-weight:400;line-height:1.3;letter-spacing:normal;text-transform:none;color:var(--text);cursor:pointer;border-bottom:1px solid var(--border);}
+    .addr-opt.on,.addr-opt:hover{background:var(--surface2);}
+    .addr-attr{padding:6px 12px;text-align:right;font-family:Roboto,Arial,sans-serif;font-style:normal;font-weight:400;font-size:12px;line-height:1.4;letter-spacing:normal;white-space:nowrap;text-transform:none;color:#5e5e5e;background:#fff;}
+    .maps-status{font-size:.8rem;line-height:1.45;margin-top:10px;min-height:1em;color:var(--muted);overflow-wrap:anywhere;}
+    .maps-status.ok{color:var(--green);font-weight:600;}
+    .maps-status.bad{color:var(--red);}
     /* STORAGE LOCATIONS */
     .loc-filter-row{margin:-6px 0 14px;}
     .loc-filter-row select{width:100%;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:'Barlow',sans-serif;font-size:.9rem;outline:none;}
@@ -4424,6 +4654,16 @@
       <button class="tbtn tbtn-primary" onclick="addStorageLocation()" style="width:100%;">+ Add Storage Location</button>
       <div id="loc-status" style="font-size:.78rem;color:var(--muted);margin-top:8px;min-height:1em;"></div>
     </div>
+    <div class="user-card" style="margin-bottom:16px;" id="maps-settings">
+      <div style="font-family:'Barlow Condensed',sans-serif;font-size:.88rem;font-weight:700;color:var(--sky);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;"><svg class=ic aria-hidden=true><use href=#ic-map-pin></use></svg> Address Suggestions</div>
+      <div style="font-size:.82rem;color:var(--muted);margin-bottom:12px;line-height:1.5;">With a Google Maps key saved here, the address boxes (a borrower's address, and a storage location's address) suggest complete addresses as you type. The key is kept in the database, not in the website's files. Clear the box and save to switch suggestions off.</div>
+      <div class="form-group" style="margin-bottom:10px;"><label>Google Maps key</label><input id="maps-key" type="text" placeholder="Paste the key here" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="if(event.key==='Enter')saveMapsKey()"></div>
+      <div style="display:flex;gap:8px;">
+        <button class="tbtn tbtn-primary" onclick="saveMapsKey()" style="flex:2;">Save Key</button>
+        <button class="tbtn tbtn-muted" onclick="testMapsKey()" style="flex:1;">Test</button>
+      </div>
+      <div id="maps-status" class="maps-status"></div>
+    </div>
     <div class="user-card" style="margin-bottom:16px;">
       <div style="font-family:'Barlow Condensed',sans-serif;font-size:.88rem;font-weight:700;color:var(--sky);text-transform:uppercase;letter-spacing:.06em;margin-bottom:12px;">QR Code Label Size</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
@@ -4624,6 +4864,7 @@
     if (name === "users"    && window.loadUsers)        window.loadUsers();
     if (name === "settings" && window.loadLabelSettings) window.loadLabelSettings();
     if (name === "settings" && window.renderStorageLocations) window.renderStorageLocations();
+    if (name === "settings" && window.showMapsKeySettings) window.showMapsKeySettings();
     if (name === "log"     && window.reloadLog)       window.reloadLog();
     if (name === "pending" && window.renderPendingList) window.renderPendingList();
     if (name === "mycalls" && window.reloadMyCalls)   window.reloadMyCalls();

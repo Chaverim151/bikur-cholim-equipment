@@ -68,12 +68,10 @@
              browserLocalPersistence, setPersistence }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
     import { getFirestore, collection, doc, getDocs, getDoc, addDoc, updateDoc,
-             deleteDoc, onSnapshot, serverTimestamp, query, orderBy, setDoc, writeBatch, deleteField, where }
+             deleteDoc, onSnapshot, serverTimestamp, query, orderBy, setDoc, writeBatch, deleteField }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
     import { getMessaging, getToken, onMessage }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-messaging.js";
-    import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, getBlob, deleteObject }
-      from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
 
     // ── SAFE DISPLAY: anything people type is shown as text, never run as code ──
     const escH = v => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
@@ -110,7 +108,6 @@
     const auth         = getAuth(app);
     setPersistence(auth, browserLocalPersistence).catch(e => console.warn("Persistence:", e));
     const db           = getFirestore(app);
-    const storage      = getStorage(app);
     let   messaging;
     try { messaging = getMessaging(app); } catch(e) { console.warn("FCM not available:", e.message); }
     const secondaryApp = initializeApp(firebaseConfig, "secondary");
@@ -771,7 +768,6 @@
       // Reset the specific ID dropdown
       const idSel = document.getElementById("co-id-select");
       if (idSel) { idSel.innerHTML = '<option value="">— Select type first —</option>'; idSel.disabled = true; }
-      const unitInfo = document.getElementById("co-unit-info"); if (unitInfo) unitInfo.textContent = "";
       fillSizePicker("co-size-select", "co-size-group", "", []);   // no type chosen: no size to choose
     }
 
@@ -784,8 +780,6 @@
         fillSizePicker("co-size-select", "co-size-group", "", []);
         idSel.innerHTML = '<option value="">— Select type first —</option>';
         idSel.disabled = true;
-        const info = document.getElementById("co-unit-info");
-        if (info) info.textContent = "";
         return;
       }
       const stagedIds = checkoutItems.map(i => i.firestoreId);
@@ -798,8 +792,7 @@
         const pick = document.getElementById("co-size-select").value;
         if (!pick) {
           idSel.innerHTML = '<option value="">— Select size first —</option>';
-          idSel.disabled = true; idSel.style.borderColor = "";
-          const info = document.getElementById("co-unit-info"); if (info) info.textContent = "";
+          idSel.disabled = true;
           return;
         }
         available = ofSize(available, pick);
@@ -821,26 +814,13 @@
         idSel.appendChild(opt);
       });
 
-      // Auto-select if only one unit available
-      if (available.length === 1) {
-        idSel.value = available[0][0];
-        idSel.style.borderColor = "var(--sky)";
-        showToast("Only unit: " + (available[0][1].eqId || available[0][0]));
-        onIdSelect();
-      } else {
-        idSel.style.borderColor = "";
-        const info = document.getElementById("co-unit-info"); if (info) info.textContent = "";
-      }
+      // The only unit there is: it goes onto the request straight away
+      if (available.length === 1) { idSel.value = available[0][0]; onIdSelect(); }
     };
 
+    // Choosing a unit adds it to the request straight away. It can be taken off again with the X beside it in the list.
     window.onIdSelect = function() {
-      const idSel = document.getElementById("co-id-select");
-      const info  = document.getElementById("co-unit-info");
-      if (!info) return;
-      const d = equipmentMap[idSel.value];
-      if (!d) { info.textContent = ""; return; }
-      const parts = [sizeOf(d) ? "Size: " + sizeOf(d) : "", d.manufacturer, d.modelNumber, locName(d) ? "Stored at: " + locLabel(locName(d)) : ""].filter(Boolean);
-      info.textContent = parts.length ? parts.join(" · ") : "";
+      if (document.getElementById("co-id-select").value) window.addItemToCheckout();
     };
 
     window.addItemToCheckout = function() {
@@ -1109,16 +1089,14 @@
     }
 
     // ── BORROWER + LIABILITY WAIVER ──────────────────────────────
-    // Every request records who is borrowing (name, address, phone, shul, expected return date). The borrower agrees to
+    // Every request records who is borrowing (name, address, phone). The borrower agrees to
     // the Waiver and Release of Liability as a separate step on the pending request, before it can be marked picked up.
     // The wording is Bikur Cholim's own, copied word for word from their form.
     // If the wording ever changes: add the new wording as a new version and keep the old one in WAIVER_TEXTS, so that each
     // past loan keeps showing exactly what that borrower agreed to.
     const WAIVER = {"version": "2026-12", "titles": ["Medical Equipment Gemach", "Use of Medical Equipment", "Waiver and Release of Liability"], "intro": "In exchange for my, and/or any minors or other persons under my care or control, being allowed to use the medical equipment listed below (the “Medical Equipment”), I hereby acknowledge and agree with the Bikur Cholim of Raritan Valley as follows:", "clauses": [{"heading": "1. Voluntary Use.", "text": "I understand and confirm that use of the Medical Equipment by me or any minors or other persons under my care or control (collectively, “Borrower”) and anyone assisting me and/or any minors or other persons under my care or control with the use of the Medical Equipment (“Assistants”) is voluntary."}, {"heading": "2. Identification of Risks.", "text": "I understand that the use of the Medical Equipment by Borrower and Assistants may involve risk of injury and loss, including the possibility of permanent disability and death. I understand that this Waiver and Release of Liability is intended to cover all of the risks of any kind associated with any use Borrower and Assistants make of the Medical Equipment, including, but not limited to, risks created by: (a) the use and condition of the Medical Equipment; (b) the failure of Bikur Cholim of Raritan Valley to foresee or to protect Borrower and Assistants from actions, inactions, negligence, recklessness, or intentional or criminal misconduct of persons not affiliated with Bikur Cholim of Raritan Valley; or (c) the lack or inadequacy of supervision."}, {"heading": "3. Assumption of Risk.", "text": "I assume all risks, known and unknown, foreseeable and unforeseeable, in any way connected with Borrower’s use and Assistants’ use of the Medical Equipment.  I accept responsibility for any liability, injury, loss, or damage in any way connected with Borrower’s use and Assistants’ use of the Medical Equipment."}, {"heading": "4. Sole Use.", "text": "I agree that I will not allow anyone other than Borrower and Assistants to use or have access to the Medical Equipment."}, {"heading": "5. Release and Waiver.", "text": "I hereby release the Bikur Cholim of Raritan Valley and their successors and assigns from any and all liability, and waive any and all claims for injury, loss or damage, including attorneys' fees, in any way connected with Borrower’s use and Assistants’ use of the Medical Equipment, whether or not caused in whole or part by the negligence of the BCPC."}, {"heading": "6. Indemnification.", "text": "I agree to indemnify and to hold harmless the Bikur Cholim of Raritan Valley and their successors and assigns from all claims for any liability, injury, loss, damage, or expense, including attorneys' fees (including the cost of defending any claim that is released or waived by this instrument), in any way connected with or arising out of Borrower’s use or Assistants’ use of the Medical Equipment, whether or nor caused in whole or in part by the negligence of Bikur Cholim of Raritan Valley.  Liability includes financial responsibility to replace or repair any property damaged by Borrower or Assistants."}, {"heading": "7. Binding Effect.", "text": "This instrument shall be binding upon Borrower and Assistants, upon me as parent or guardian, and upon our relatives, personal representatives, heirs, beneficiaries, next of kin, and assigns, and shall inure to the benefit of the Bikur Cholim of Raritan Valley and their successors and assigns."}, {"heading": "8. Severability.", "text": "If any term or provision of this instrument or the application thereof to any persons or circumstances shall to any extent or for any reason be invalid or unenforceable, the remainder of this instrument and the application of such term or provision to persons or circumstances other than those as to which it is held invalid or unenforceable shall not be affected thereby, and each other term and provision of this instrument shall be valid and enforced to the fullest extent permitted by law."}, {"heading": "9. Applicable Law.", "text": "This instrument shall be governed, construed, and enforced in accordance with the law of the State of New Jersey."}], "statement": "I HAVE READ THIS WAIVER AND RELEASE OF LIABILITY. I UNDERSTAND THAT I AND/OR ANY MINORS OR OTHER PERSONS UNDER MY CARE OR CONTROL HAVE GIVEN UP SUBSTANTIAL RIGHTS BY SIGNING IT AND DO SO VOLUNTARILY IN EXCHANGE FOR ME AND/OR ANY MINORS OR OTHER PERSONS UNDER MY CARE OR CONTROL AND ASSISTANTS BEING ALLOWED TO USE THE MEDICAL EQUIPMENT DEFINED ABOVE.  AS THE CUSTODIAL PARENT OR LEGAL GUARDIAN OF ANY MINORS, I VERIFY THAT I FULLY UNDERSTAND, AGREE TO, AND ACCEPT ALL PROVISIONS OF THIS WAIVER AND RELEASE OF LIABILITY FOR MYSELF AND/OR ANY MINORS OR OTHER PERSONS UNDER MY CARE OR CONTROL AND ASSISTANTS."};
     const WAIVER_TEXTS = { [WAIVER.version]: WAIVER };
-    const todayYmd = () => { const t = new Date(); return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0"); };
     const itemLabel = i => withSize(i.name, itemSize(i)) + (i.eqId ? " (" + i.eqId + ")" : "");
-    const fmtYmd = s => { if (!s) return ""; const d = new Date(String(s) + "T12:00:00"); return isNaN(d) ? String(s) : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); };
     // The waiver as HTML. withAnswer adds the closing statement and the borrower's "Yes".
     function waiverHTML(w, withAnswer) {
       return w.titles.map(t => '<h4>' + escH(t) + '</h4>').join("") +
@@ -1126,17 +1104,11 @@
         w.clauses.map(c => '<h5>' + escH(c.heading) + '</h5><p>' + escH(c.text) + '</p>').join("") +
         (withAnswer ? '<p class="waiver-statement">' + escH(w.statement) + ' <b>&check; YES</b></p>' : '');
     }
-    function initCheckoutForm() {
-      const ret = document.getElementById("co-return"); if (ret) ret.min = todayYmd();
-    }
-    // One line on every call card: who borrowed it, when it is due back, and the waiver.
+    // One line on every request card: who borrowed it, and the waiver.
     function borrowerLineHTML(call, callId) {
       if (!call.borrowerName && !call.waiver) return "";
-      const due = call.estReturnDate ? new Date(call.estReturnDate + "T23:59:59") : null;
-      const late = due && call.status === "open" && call.pickedUp !== false && Date.now() > due.getTime();   // only once it has been picked up
       return '<div class="call-borrower">' +
-        '<span><b><svg class=ic aria-hidden=true><use href=#ic-user-round></use></svg> ' + escH(call.borrowerName || "Borrower") + '</b>' + (call.shul ? ' &bull; ' + escH(call.shul) : '') + '</span>' +
-        (due ? '<span class="' + (late ? 'due-late' : '') + '"><svg class=ic aria-hidden=true><use href=#ic-calendar></use></svg> Due back ' + escH(fmtYmd(call.estReturnDate)) + '</span>' : '') +
+        '<span><b><svg class=ic aria-hidden=true><use href=#ic-user-round></use></svg> ' + escH(call.borrowerName || "Borrower") + '</b></span>' +
         (call.waiver && call.waiver.agreed
           ? '<button type="button" class="waiver-chip" onclick="event.stopPropagation();viewWaiver(\'' + escJ(callId) + '\')"><svg class=ic aria-hidden=true><use href=#ic-check></use></svg> Waiver agreed &middot; View</button>'
           : '<span class="waiver-missing">' + (call.pickedUp === false ? 'Waiver needed before pick-up' : 'No waiver on file') + '</span>') +
@@ -1152,10 +1124,9 @@
       const covered = (w.items && w.items.length) ? w.items : (call.items || []).map(itemLabel);
       const later = (call.waiverAdded || []).map(x => x.item + " (added " + new Date(x.at).toLocaleDateString() + ", borrower agreed)");
       const rows = [
-        ["First and last name", call.borrowerName || w.name], ["Address", call.location], ["Phone number", call.callerPhone], ["Shul affiliation", call.shul],
+        ["First and last name", call.borrowerName || w.name], ["Address", call.location], ["Phone number", call.callerPhone],
         ["Medical equipment", covered.concat(later).join(", ")],
         ["Check-out (pick-up) date", call.pickedUpAt ? new Date(call.pickedUpAt).toLocaleDateString() : (call.pickedUp === false ? "Not picked up yet" : (call.openedAt?.toDate ? call.openedAt.toDate().toLocaleDateString() : ""))],
-        ["Estimated return date", fmtYmd(call.estReturnDate)],
         ["Agreed to the waiver", "Yes" + (when ? ", " + when : "")], ["Recorded by", w.recordedBy], ["Request #", call.callNumber]
       ].filter(r => r[1]);
       document.getElementById("modal-title").textContent = "Waiver and Release of Liability";
@@ -1353,7 +1324,7 @@
       } catch (e) { alert("Error: " + e.message); }
     };
 
-    window.removeCheckoutItem = function(i) { checkoutItems.splice(i,1); renderCheckoutItems(); };
+    window.removeCheckoutItem = function(i) { checkoutItems.splice(i,1); renderCheckoutItems(); populateCheckoutDropdown(); };   // the unit can be chosen again
 
     window.submitCheckout = async function() {
       const callNum  = String(lastRequestNumber + 1);   // given automatically, in order
@@ -1364,16 +1335,11 @@
       if (!requestsLoaded) { alert("Still loading. Try again in a moment."); return; }
       if (!member)   { alert("Volunteer name required."); return; }
       if (!checkoutItems.length) { alert("Add at least one item."); return; }
-      // The borrower's details: what Bikur Cholim's own form asks for. (The waiver is a separate step, on the pending request.)
+      // The borrower's details. (The waiver is a separate step, on the pending request.)
       const borrower  = document.getElementById("co-borrower").value.trim();
-      const shul      = document.getElementById("co-shul").value.trim();
-      const estReturn = document.getElementById("co-return").value;
       if (!borrower)  { alert("The borrower's first and last name is required."); return; }
       if (!location)  { alert("The borrower's address is required."); return; }
       if (!phone)     { alert("The borrower's phone number is required."); return; }
-      if (!shul)      { alert("Shul affiliation is required."); return; }
-      if (!estReturn) { alert("An estimated return date is required."); return; }
-      if (estReturn < todayYmd()) { alert("The estimated return date can't be in the past."); return; }
 
       // Verify still available
       for (const item of checkoutItems) {
@@ -1392,7 +1358,7 @@
         callNumber: callNum, location, memberName: member,
         memberUnit: currentUserUnit || "",
         callerPhone: phone,
-        borrowerName: borrower, shul, estReturnDate: estReturn,
+        borrowerName: borrower,
         pickedUp: false, pickedUpAt: null, pickedUpBy: "",   // a pending request: held for the borrower, not yet picked up
         notes, status: "open",
         items: checkoutItems.map(i => ({firestoreId:i.firestoreId, name:i.name, eqId:i.eqId, ...(i.size ? {size:i.size} : {}), outAt: Date.now()})),
@@ -1412,7 +1378,7 @@
 
       checkoutItems = [];
       renderCheckoutItems();
-      ["co-location","co-phone","co-notes","co-borrower","co-shul","co-return"].forEach(id => {
+      ["co-location","co-phone","co-notes","co-borrower"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = "";
       });
@@ -1659,10 +1625,6 @@
           <input id="ec-location" type="text" value="${escH(call.location||'')}" autocomplete="off"></div>
         <div class="form-group"><label>Phone number</label>
           <input id="ec-phone" type="tel" value="${escH(call.callerPhone||'')}"></div>
-        <div class="form-group"><label>Shul affiliation</label>
-          <input id="ec-shul" type="text" value="${escH(call.shul||'')}"></div>
-        <div class="form-group"><label>Estimated return date</label>
-          <input id="ec-return" type="date" value="${escH(call.estReturnDate||'')}"></div>
         <div class="form-group"><label>Notes</label>
           <input id="ec-notes" type="text" value="${escH(call.notes||'')}"></div>
       `;
@@ -1674,8 +1636,8 @@
         const location    = document.getElementById("ec-location").value.trim();
         const callerPhone = document.getElementById("ec-phone").value.trim();
         const notes       = document.getElementById("ec-notes").value.trim();
-        const borrowerName = document.getElementById("ec-borrower").value.trim(), shul = document.getElementById("ec-shul").value.trim(), estReturnDate = document.getElementById("ec-return").value;
-        await updateDoc(doc(db,"calls",callId), { memberName, location, callerPhone, notes, borrowerName, shul, estReturnDate });
+        const borrowerName = document.getElementById("ec-borrower").value.trim();
+        await updateDoc(doc(db,"calls",callId), { memberName, location, callerPhone, notes, borrowerName });
         await addLog({
           action: "REQUEST_EDITED", callNumber,
           userId: currentUser.uid, userName: currentUser.displayName||currentUser.email
@@ -3096,7 +3058,7 @@
           ]));
       } else if (type === "open-calls") {
         title = ORG.short + " Open Requests — " + new Date().toLocaleDateString();
-        headers = ["Request #","Stage","Requested","Picked Up","Days Out","Borrower","Address","Phone","Shul","Due Back","Waiver","Volunteer","Equipment","Notes"];
+        headers = ["Request #","Stage","Requested","Picked Up","Days Out","Borrower","Address","Phone","Waiver","Volunteer","Equipment","Notes"];
         const snap = await getDocs(collection(db,"calls"));
         const calls = [];
         snap.forEach(d => { const c=d.data(); if (c.status==="open") calls.push(c); });
@@ -3109,14 +3071,14 @@
           const daysOut = picked ? Math.floor((now-picked.getTime())/(1000*60*60*24)) : 0;
           rows.push([
             c.callNumber||"", STAGES[stageOf(c)].label, opened?opened.toLocaleString():"", picked?picked.toLocaleString():"", picked ? daysOut+" day"+(daysOut!==1?"s":"") : "",
-            c.borrowerName||"", c.location||"", c.callerPhone||"", c.shul||"", fmtYmd(c.estReturnDate), (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
+            c.borrowerName||"", c.location||"", c.callerPhone||"", (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
             (c.items||[]).map(i=>i.eqId||i.name).join(", "),
             c.notes||""
           ]);
         });
       } else if (type === "calls") {
         title = ORG.short + " Request Log — " + new Date().toLocaleDateString();
-        headers = ["Request #","Stage","Requested","Picked Up","Closed","Borrower","Address","Phone","Shul","Due Back","Waiver","Volunteer","Equipment","Notes"];
+        headers = ["Request #","Stage","Requested","Picked Up","Closed","Borrower","Address","Phone","Waiver","Volunteer","Equipment","Notes"];
         const snap = await getDocs(collection(db,"calls"));
         const calls = [];
         snap.forEach(d => calls.push(d.data()));
@@ -3127,99 +3089,11 @@
           rows.push([
             c.callNumber||"", STAGES[stageOf(c)].label,
             opened?opened.toLocaleString():"", c.pickedUpAt ? new Date(c.pickedUpAt).toLocaleString() : "", closed?closed.toLocaleString():"",
-            c.borrowerName||"", c.location||"", c.callerPhone||"", c.shul||"", fmtYmd(c.estReturnDate), (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
+            c.borrowerName||"", c.location||"", c.callerPhone||"", (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
             (c.items||[]).map(i=>i.eqId||i.name).join(", "),
             c.notes||""
           ]);
         });
-      } else if (type === "issued") {
-        const snap = await getDocs(collection(db,"issuedGear"));
-        const allItems = [];
-        snap.forEach(d => allItems.push(d.data()));
-        if (!allItems.length) { showToast("No issued equipment records found."); return; }
-        allItems.sort((a,b) => byName(a.responderName||"\uffff", b.responderName||"\uffff"));
-
-        // Group by responder
-        const groups = {};
-        allItems.forEach(i => {
-          const key = i.responderId || i.responderName || "In Storage";
-          if (!groups[key]) groups[key] = { name: i.responderName||"In Storage", unit: i.unitNumber||"", items: [] };
-          groups[key].items.push(i);
-        });
-
-        const reportTitle = ORG.short + " Issued Equipment — " + new Date().toLocaleDateString();
-
-        if (format === "pdf") {
-          let sections = "";
-          Object.values(groups).forEach(g => {
-            const label = g.unit ? g.unit + " — " + g.name : g.name;
-            const itemRows = g.items.map(i => {
-              const issued = i.dateIssued?.toDate ? i.dateIssued.toDate().toLocaleDateString() : "—";
-              const status = i.status === "storage" ? "In Storage" : "Issued Out";
-              return `<tr>
-                <td>${escH(i.itemName||"")}</td>
-                <td>${escH(i.manufacturer||"")}</td>
-                <td>${escH(i.placeOfPurchase||"")}</td>
-                <td>${i.replacementValue?"$"+parseFloat(i.replacementValue).toFixed(2):""}</td>
-                <td>${escH(i.notes||"")}</td>
-                <td>${issued}</td>
-                <td>${status}</td>
-              </tr>`;
-            }).join("");
-            sections += `
-              <div class="member-section">
-                <div class="member-header">${label}</div>
-                <table>
-                  <thead><tr><th>Item</th><th>Manufacturer</th><th>Place of Purchase</th><th>Value</th><th>Notes</th><th>Date Issued</th><th>Status</th></tr></thead>
-                  <tbody>${itemRows}</tbody>
-                </table>
-              </div>`;
-          });
-          const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${reportTitle}</title>
-            <style>
-              body{font-family:Arial,sans-serif;font-size:11px;padding:20px;color:#222;}
-              h2{font-size:15px;margin-bottom:2px;color:#0b3d24;}
-              .sub{font-size:10px;color:#888;margin-bottom:14px;}
-              .member-section{margin-bottom:24px;page-break-inside:avoid;}
-              .member-header{font-size:12px;font-weight:700;background:#0b3d24;color:#fff;padding:6px 10px;border-radius:4px 4px 0 0;margin-bottom:0;}
-              table{width:100%;border-collapse:collapse;}
-              th{background:#00703C;color:#fff;padding:6px 8px;text-align:left;font-size:9px;text-transform:uppercase;letter-spacing:.05em;}
-              td{padding:5px 8px;border-bottom:1px solid #eee;font-size:10px;word-break:break-word;}
-              tr:nth-child(even) td{background:#f3f8f5;}
-              @media print{body{padding:0;}}
-            </style>
-          </head><body>
-            <h2>${reportTitle}</h2>
-            <div class="sub">Generated: ${new Date().toLocaleString()} &bull; ${allItems.length} records &bull; ${Object.keys(groups).length} volunteers</div>
-            ${sections}
-            <script>setTimeout(()=>window.print(),600);<\/script>
-          </body></html>`;
-          const w = window.open("","_blank");
-          if (w) { w.document.write(html); w.document.close(); }
-          else showToast("Allow popups to generate PDF.");
-          return;
-
-        } else {
-          // Excel: member header row then item rows per group
-          if (!window.JSZip) {
-            await new Promise((res,rej)=>{ const s=document.createElement("script"); s.src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"; s.onload=res; s.onerror=rej; document.head.appendChild(s); });
-          }
-          const exHeaders = ["Item","Manufacturer","Place of Purchase","Replacement Value","Notes","Date Issued","Status"];
-          const exRows = [];
-          Object.values(groups).forEach(g => {
-            const label = g.unit ? g.unit + " — " + g.name : g.name;
-            exRows.push([label, "", "", "", "", "", ""]);
-            g.items.forEach(i => {
-              const issued = i.dateIssued?.toDate ? i.dateIssued.toDate().toLocaleDateString() : "";
-              const status = i.status === "storage" ? "In Storage" : "Issued Out";
-              exRows.push([i.itemName||"", i.manufacturer||"", i.placeOfPurchase||"",
-                i.replacementValue?"$"+parseFloat(i.replacementValue).toFixed(2):"", i.notes||"", issued, status]);
-            });
-            exRows.push(["","","","","","",""]);
-          });
-          buildAndDownloadXlsx(exHeaders, exRows, ORG.fileTag + "-Issued-Equipment");
-          return;
-        }
       } else if (type === "log") {
         title = ORG.short + " Activity Log — " + new Date().toLocaleDateString();
         headers = ["Date/Time","Action","Equipment","Request #","Address","Volunteer","Items/Notes","By"];
@@ -3498,7 +3372,20 @@
         await addLog({action:"USER_ADDED",equipmentName:name+" ("+email+") as "+roleVal,userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
         closeModal(); window.loadUsers(); showToast(name+" added. They'll get an email to set their password.");
       } catch(e) {
-        if(e.code==="auth/email-already-in-use")err.textContent="Email already in use.";
+        if (e.code === "auth/email-already-in-use") {
+          // The sign-in already exists. If this person was removed earlier, their old sign-in is on record:
+          // give it its profile back and email them a link to set a new password.
+          try {
+            let oldUid = "";
+            (await getDocs(collection(db,"deletedAuthEmails"))).forEach(d => { if (String(d.data().email||"").trim().toLowerCase() === email) oldUid = d.id; });
+            if (!oldUid) { err.textContent = "That email already has a sign-in that was not made here. Delete it in Firebase (Authentication, Users), then add the person again."; return; }
+            await setDoc(doc(db,"users",oldUid),{displayName:name,email,role,phone,createdAt:serverTimestamp(),createdBy:currentUser.displayName||currentUser.email});
+            await deleteDoc(doc(db,"deletedAuthEmails",oldUid));
+            await sendPasswordResetEmail(secondaryAuth,email);
+            await addLog({action:"USER_ADDED",equipmentName:name+" ("+email+") as "+roleVal+" (added again)",userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
+            closeModal(); window.loadUsers(); showToast(name+" added again. They'll get an email to set a new password.");
+          } catch(e2) { err.textContent = "Error: " + e2.message; }
+        }
         else err.textContent="Error: "+e.message;
       }
     }
@@ -3545,286 +3432,12 @@
       }
     }
 
-    // ── USER DOCUMENTS (admin only) ──────────────────────────────
-    // New files are stored in Firebase Storage (up to 25 MB); the database keeps only a pointer.
-    // Older documents saved inside the database (field "data") still open as before.
-    const USER_DOC_MAX_BYTES = 25 * 1024 * 1024;
-    const USER_DOC_PHOTO_TARGET = 2 * 1024 * 1024; // big phone photos are shrunk to about 2 MB
-    let _docUploading = false;
-    window._userDocsCache = {};
-
-    function userDocToBlob(dataUrl) {
-      const parts = dataUrl.split(",");
-      const mime = (parts[0].match(/:(.*?);/) || [])[1] || "application/octet-stream";
-      const bin = atob(parts[1]);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return new Blob([bytes], { type: mime });
-    }
-
-    function readFileAsDataURL(blob) {
-      return new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(r.result);
-        r.onerror = () => reject(new Error("Could not read file."));
-        r.readAsDataURL(blob);
-      });
-    }
-
-    async function compressImageToLimit(file, maxBytes) {
-      if (file.size <= maxBytes) return file;
-      const url = URL.createObjectURL(file);
-      try {
-        const img = await new Promise((resolve, reject) => {
-          const im = new Image();
-          im.onload = () => resolve(im);
-          im.onerror = () => reject(new Error("Could not read that image."));
-          im.src = url;
-        });
-        let scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const canvas = document.createElement("canvas");
-          canvas.width  = Math.max(1, Math.round(img.width  * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          const ctx = canvas.getContext("2d");
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          for (let q = 0.85; q >= 0.4; q -= 0.15) {
-            const blob = await new Promise(res => canvas.toBlob(res, "image/jpeg", q));
-            if (blob && blob.size <= maxBytes) return blob;
-          }
-          scale *= 0.75;
-        }
-        return file;
-      } finally { URL.revokeObjectURL(url); }
-    }
-
-    window.showUserDocuments = async function(uid) {
-      if (currentRole !== "admin") return;
-      const u = (window._allUsers || []).find(x => x.id === uid) || {};
-      const label = u.displayName || u.email || "User";
-      document.getElementById("modal-title").textContent = "Documents \u2014 " + label;
-      await loadRequiredDocs();
-      const types = userDocTypes();
-      document.getElementById("modal-body").innerHTML =
-        '<div id="ud-check" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;"></div>' +
-        '<div id="ud-list" style="margin-bottom:14px;"><div class="loading">Loading...</div></div>' +
-        '<div class="form-group"><label>Add Document (photo or PDF, up to 25 MB)</label>' +
-        '<input id="ud-file" type="file" accept="image/*,application/pdf" style="color:var(--text);"></div>' +
-        '<div style="display:grid;grid-template-columns:1fr 110px;gap:8px;">' +
-        '<div class="form-group" style="margin-bottom:8px;"><label>Type</label><select id="ud-type" onchange="udTypeChanged()">' + types.map(t => '<option value="' + escH(t[0]) + '">' + escH(t[1]) + '</option>').join("") + '</select></div>' +
-        '<div class="form-group" style="margin-bottom:8px;" id="ud-year-wrap"><label>Year</label><input id="ud-year" type="number" min="2018" max="2100" value="' + new Date().getFullYear() + '"></div></div>' +
-        '<div id="ud-status" style="font-size:.78rem;color:var(--muted);min-height:1.2em;"></div>';
-      const btn = document.getElementById("modal-confirm");
-      btn.textContent = "Upload";
-      btn.style.display = "";
-      btn.disabled = false;
-      btn.onclick = null;
-      btn.onclick = () => uploadUserDocument(uid, label);
-      document.getElementById("modal").style.display = "flex";
-      await renderUserDocuments(uid);
-    };
-
-    // Required documents: the list coordinators keep in the portal (settings/requiredDocs). Same defaults as the portal.
-    const UD_BASE_TYPES = [["agreement","Signed volunteer agreement"],["application","Application"],["id","ID / license"],["photo","Photo"],["signature","Signature"],["other","Other"]];
-    const UD_DEFAULT_REQUIRED = [
-      { type: "agreement", label: "Signed volunteer agreement", who: "members", yearly: true },
-      { type: "application", label: "Application", who: "both", yearly: false },
-      { type: "id", label: "ID / driver\u2019s license", who: "members", yearly: false },
-      { type: "photo", label: "Photo", who: "both", yearly: false }
-    ];
-    let _requiredDocs = null;
-    async function loadRequiredDocs() {
-      try { const s = await getDoc(doc(db, "settings", "requiredDocs")); _requiredDocs = s.exists() && Array.isArray(s.data().items) ? s.data().items : UD_DEFAULT_REQUIRED; }
-      catch (e) { _requiredDocs = _requiredDocs || UD_DEFAULT_REQUIRED; }
-    }
-    function userDocTypes() {
-      const t = UD_BASE_TYPES.slice();
-      (_requiredDocs || UD_DEFAULT_REQUIRED).forEach(r => { if (!t.some(x => x[0] === r.type)) t.splice(t.length - 1, 0, [r.type, r.label]); });
-      return t;
-    }
-    const udIsYearly = t => t === "agreement" || (_requiredDocs || UD_DEFAULT_REQUIRED).some(r => r.type === t && r.yearly);
-    window.udTypeChanged = function() { const w = document.getElementById("ud-year-wrap"), t = document.getElementById("ud-type"); if (w && t) w.style.visibility = udIsYearly(t.value) ? "visible" : "hidden"; };
-    function renderRequiredChecklist(docs) {
-      const box = document.getElementById("ud-check"); if (!box) return;
-      const Y = new Date().getFullYear();
-      const yearOf = d => Number(d.year || (d.uploadedAt?.toDate ? d.uploadedAt.toDate().getFullYear() : Y));
-      const req = (_requiredDocs || UD_DEFAULT_REQUIRED).filter(r => r.who !== "applicants");
-      box.innerHTML = req.length ? '<div style="width:100%;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;">Required documents</div>' + req.map(r => {
-        const done = docs.some(d => d.docType === r.type && (!r.yearly || yearOf(d) === Y));
-        return '<span style="font-size:.75rem;font-weight:600;padding:3px 9px;border-radius:99px;' + (done ? 'background:rgba(34,197,94,.15);color:var(--green);' : 'background:var(--surface2);color:var(--muted);') + '">' + (done ? "<svg class=ic aria-hidden=true><use href=#ic-check></use></svg> " : "<svg class=ic aria-hidden=true><use href=#ic-x></use></svg> ") + escH(r.label) + (r.yearly ? " " + Y : "") + '</span>';
-      }).join("") : "";
-    }
-
-    async function renderUserDocuments(uid) {
-      const list = document.getElementById("ud-list");
-      if (!list) return;
-      window.udTypeChanged();
-      try {
-        const snap = await getDocs(query(collection(db, "userDocuments"), where("userId", "==", uid)));
-        const docs = [];
-        snap.forEach(d => docs.push({ id: d.id, ...d.data() }));
-        docs.sort((a, b) => (b.uploadedAt?.seconds || 0) - (a.uploadedAt?.seconds || 0));
-        window._userDocsCache = {};
-        docs.forEach(d => { window._userDocsCache[d.id] = d; });
-        list.innerHTML = "";
-        renderRequiredChecklist(docs);
-        if (!docs.length) { list.innerHTML = '<div class="empty-small">No documents attached.</div>'; return; }
-        docs.forEach(d => {
-          const row = document.createElement("div");
-          row.style.cssText = "display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--surface2);border-radius:7px;margin-bottom:6px;";
-          const info = document.createElement("div");
-          info.style.cssText = "flex:1;min-width:0;";
-          const nm = document.createElement("div");
-          nm.style.cssText = "font-size:.85rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-          nm.textContent = d.fileName || "Document";
-          const meta = document.createElement("div");
-          meta.style.cssText = "font-size:.7rem;color:var(--muted);";
-          const when = d.uploadedAt?.toDate ? d.uploadedAt.toDate().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
-          const typeName = d.docType ? ((userDocTypes().find(t => t[0] === d.docType) || [0, "Document"])[1] + (d.year ? " " + d.year : "") + " \u00b7 ") : "";
-          meta.textContent = typeName + Math.round((d.size || 0) / 1024) + " KB" + (when ? " \u00b7 " + when : "") + (d.uploadedBy ? " \u00b7 " + d.uploadedBy : "");
-          info.appendChild(nm);
-          info.appendChild(meta);
-          row.appendChild(info);
-          [["View", () => openUserDocument(d.id, false)], ["Save", () => openUserDocument(d.id, true)], ["Delete", () => deleteUserDocument(d.id, uid)]].forEach(([text, fn]) => {
-            const b = document.createElement("button");
-            b.className = "user-btn";
-            b.style.cssText = "flex:0 0 auto;min-width:0;padding:5px 9px;" + (text === "Delete" ? "color:var(--red);" : "");
-            b.textContent = text;
-            b.onclick = fn;
-            row.appendChild(b);
-          });
-          list.appendChild(row);
-        });
-      } catch (e) {
-        list.innerHTML = '<div class="empty" style="color:var(--red)">Error loading documents: ' + e.message + '</div>';
-      }
-    }
-
-    async function openUserDocument(id, download) {
-      const d = window._userDocsCache[id];
-      if (!d || (!d.data && !d.storagePath)) { showToast("Document data is missing."); return; }
-      const name = d.fileName || "document";
-
-      // Older documents saved inside the database
-      if (d.data) {
-        const url = URL.createObjectURL(userDocToBlob(d.data));
-        if (download) {
-          const a = document.createElement("a"); a.href = url; a.download = name;
-          document.body.appendChild(a); a.click(); a.remove();
-        } else {
-          window.open(url, "_blank");
-        }
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-        return;
-      }
-
-      // Documents stored in Firebase Storage
-      const fileRef = storageRef(storage, d.storagePath);
-      if (!download) {
-        // Open the tab immediately (pop-up blockers), then send it to the file's secure link
-        const win = window.open("", "_blank");
-        if (win) win.document.write('<p style="font-family:sans-serif;color:#555;padding:20px">Opening ' + name.replace(/[<>&"]/g, "") + '\u2026</p>');
-        try {
-          const url = await getDownloadURL(fileRef);
-          if (win) win.location.replace(url); else window.location.href = url;
-        } catch (e) {
-          if (win) win.close();
-          showToast("Could not open the document: " + (e.code || e.message));
-        }
-        return;
-      }
-      showToast("Downloading\u2026");
-      try {
-        const blobUrl = URL.createObjectURL(await getBlob(fileRef));
-        const a = document.createElement("a"); a.href = blobUrl; a.download = name;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-      } catch (e) {
-        // Fallback: open the file; use the browser's own Save/Download button
-        try { window.open(await getDownloadURL(fileRef), "_blank"); }
-        catch (e2) { showToast("Could not download the document: " + (e2.code || e2.message)); }
-      }
-    }
-
-    async function deleteUserDocument(id, uid) {
-      const d = window._userDocsCache[id];
-      if (!confirm('Delete "' + (d?.fileName || "this document") + '"? This cannot be undone.')) return;
-      try {
-        if (d && d.storagePath) {
-          try { await deleteObject(storageRef(storage, d.storagePath)); }
-          catch (e) { if (e.code !== "storage/object-not-found") throw e; }
-        }
-        await deleteDoc(doc(db, "userDocuments", id));
-        await renderUserDocuments(uid);
-        showToast("Document deleted.");
-      } catch (e) { alert("Error deleting: " + e.message); }
-    }
-
-    async function uploadUserDocument(uid, label) {
-      if (_docUploading) return;
-      const status = document.getElementById("ud-status");
-      const input  = document.getElementById("ud-file");
-      const btn    = document.getElementById("modal-confirm");
-      const file   = input?.files[0];
-      const setStatus = (msg, color) => { if (status) { status.textContent = msg; status.style.color = color || "var(--muted)"; } };
-      if (!file) { setStatus("Choose a file first.", "var(--red)"); return; }
-      const isImage = file.type.startsWith("image/");
-      if (!isImage && file.type !== "application/pdf") { setStatus("Only photos and PDFs are supported.", "var(--red)"); return; }
-      _docUploading = true;
-      if (btn) { btn.disabled = true; btn.textContent = "Uploading..."; }
-      try {
-        setStatus("Preparing file...");
-        let blob = file;
-        let fileName = file.name;
-        if (isImage && file.size > USER_DOC_PHOTO_TARGET) {
-          blob = await compressImageToLimit(file, USER_DOC_PHOTO_TARGET);
-          if (blob !== file) fileName = fileName.replace(/\.[^.]+$/, "") + ".jpg";
-        }
-        if (blob.size > USER_DOC_MAX_BYTES) {
-          setStatus("That file is " + (blob.size / 1048576).toFixed(1) + " MB. The limit is 25 MB.", "var(--red)");
-          return;
-        }
-        setStatus("Uploading " + (blob.size / 1048576).toFixed(1) + " MB\u2026");
-        const safeName = fileName.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
-        const storagePath = "userDocuments/" + uid + "/" + Date.now() + "_" + safeName;
-        const mimeType = blob.type || file.type;
-        await uploadBytes(storageRef(storage, storagePath), blob, { contentType: mimeType });
-        const docType = document.getElementById("ud-type")?.value || "other";
-        const yr = udIsYearly(docType) ? (Number(document.getElementById("ud-year")?.value) || new Date().getFullYear()) : null;
-        await addDoc(collection(db, "userDocuments"), {
-          userId: uid, userName: label, fileName, mimeType, docType, year: yr,
-          size: blob.size, storagePath,
-          uploadedBy: currentUser.displayName || currentUser.email,
-          uploadedAt: serverTimestamp()
-        });
-        await addLog({ action: "DOCUMENT_ADDED", equipmentName: fileName + " \u2192 " + label, userId: currentUser.uid, userName: currentUser.displayName || currentUser.email });
-        if (input) input.value = "";
-        setStatus("\u2713 Uploaded.", "var(--green)");
-        await renderUserDocuments(uid);
-      } catch (e) {
-        console.error("Document upload failed:", e);
-        setStatus("Upload failed: " + e.message, "var(--red)");
-      } finally {
-        _docUploading = false;
-        if (btn) { btn.disabled = false; btn.textContent = "Upload"; }
-      }
-    }
-
     window.removeUser = async function(uid,name) {
-      const docsSnap = await getDocs(query(collection(db,"userDocuments"), where("userId","==",uid)));
-      const docCount = docsSnap.size;
-      if(!confirm("Remove "+name+"?"+(docCount ? "\n\n"+docCount+" attached document"+(docCount!==1?"s":"")+" will also be deleted." : "")))return;
-      for (const d of docsSnap.docs) {
-        const sp = d.data().storagePath;
-        if (sp) { try { await deleteObject(storageRef(storage, sp)); } catch (e) { console.warn("File delete:", e.code); } }
-        await deleteDoc(d.ref);
-      }
+      if(!confirm("Remove "+name+"?"))return;
       const snap = await getDoc(doc(db,"users",uid));
       const email = snap.data()?.email || "";
       await deleteDoc(doc(db,"users",uid));
-      // Store deleted email so provisionAllAccounts knows to send a reset instead of trying to re-create
+      // Keep the removed person's sign-in id with their email, so that adding them again can give that sign-in its profile back
       if (email) await setDoc(doc(db,"deletedAuthEmails",uid), { email, deletedAt: serverTimestamp(), deletedBy: currentUser.displayName||currentUser.email });
       await addLog({action:"USER_REMOVED",equipmentName:name+(email?" ("+email+")":""),userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
       closeModal(); window.loadUsers(); showToast(name+" removed.");
@@ -3832,55 +3445,6 @@
 
     window.sendReset = async function(email) {
       await sendPasswordResetEmail(auth,email); showToast("Reset email sent to "+email);
-    };
-
-    window.provisionAllAccounts = async function() {
-      const status = document.getElementById("provision-status");
-      status.style.display = "";
-      status.textContent = "Checking accounts...";
-
-      const snap = await getDocs(collection(db,"users"));
-      const firestoreUsers = [];
-      snap.forEach(d => { if (d.data().email) firestoreUsers.push({id:d.id, ...d.data()}); });
-
-      if (!firestoreUsers.length) { status.textContent = "No users found."; return; }
-
-      if (!confirm(`Check ${firestoreUsers.length} users and create Firebase Auth accounts for any that don't have one yet?\n\nEach new account gets a random temporary password and an email to set their own.`)) {
-        status.style.display = "none"; return;
-      }
-
-      let created = 0; let skipped = 0; let reset = 0; let errors = 0;
-
-      for (const u of firestoreUsers) {
-        status.textContent = `Processing ${created+skipped+reset+errors+1} / ${firestoreUsers.length}...`;
-        try {
-          const cred = await createUserWithEmailAndPassword(secondaryAuth, u.email, tempPassword());
-          await updateProfile(cred.user, { displayName: u.displayName||"" });
-          await sendPasswordResetEmail(secondaryAuth, u.email);
-          await signOut(secondaryAuth);
-          created++;
-        } catch(e) {
-          if (e.code === "auth/email-already-in-use") {
-            // Auth account exists — check if this was a re-added user (previously deleted)
-            const deletedSnap = await getDocs(collection(db,"deletedAuthEmails"));
-            let wasDeleted = false;
-            deletedSnap.forEach(d => { if (d.data().email === u.email) wasDeleted = true; });
-            if (wasDeleted) {
-              // Send a reset email so they can regain access
-              await sendPasswordResetEmail(secondaryAuth, u.email);
-              reset++;
-            } else {
-              skipped++;
-            }
-          } else {
-            console.warn("Could not provision", u.email, e.message);
-            errors++;
-          }
-        }
-      }
-
-      status.textContent = `Done — ${created} created, ${skipped} already active, ${reset} reset email${reset!==1?"s":""} sent${errors?", "+errors+" error(s)":""}.`;
-      if (created+reset > 0) showToast(`${created+reset} account${created+reset!==1?"s":""} provisioned.`);
     };
 
     window.exportUsers = async function() {
@@ -3896,100 +3460,6 @@
       a.download = ORG.fileSlug + "-users-" + new Date().toISOString().slice(0,10) + ".csv";
       a.click();
       showToast("Users exported as CSV");
-    };
-
-    window.importUsers = async function(input) {
-      const file = input.files[0]; if (!file) return;
-      const status = document.getElementById("import-status");
-      status.style.display = ""; status.textContent = "Reading file...";
-
-      try {
-        // Load SheetJS dynamically to parse XLSX
-        if (!window.XLSX) {
-          await new Promise((res, rej) => {
-            const s = document.createElement("script");
-            s.src = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
-            s.onload = res; s.onerror = rej;
-            document.head.appendChild(s);
-          });
-        }
-
-        const buf = await file.arrayBuffer();
-        const wb  = window.XLSX.read(buf, { type: "array" });
-        const ws  = wb.Sheets[wb.SheetNames[0]];
-        const raw = window.XLSX.utils.sheet_to_json(ws, { defval: "" });
-
-        if (!raw.length) { status.textContent = "No data found in file."; input.value=""; return; }
-
-        // Detect column names flexibly (handle XLSX roster format)
-        const sample = raw[0];
-        const keys = Object.keys(sample);
-        const col = k => keys.find(h => h.toLowerCase().includes(k)) || "";
-        const nameCol  = col("name");
-        const emailCol = col("email");
-        const statusCol= col("status") || col("role");
-
-        if (!nameCol || !emailCol) {
-          status.textContent = "Could not find Name or Email columns.";
-          input.value=""; return;
-        }
-
-        // Filter and map rows
-        const rows = raw.map(r => ({
-          name:   (r[nameCol]  ||"").toString().trim(),
-          email:  (r[emailCol] ||"").toString().trim().toLowerCase(),
-          status: (r[statusCol]||"").toString().trim().toLowerCase(),
-        })).filter(r => {
-          if (!r.email) return false;
-          // Skip inactive
-          if (r.status === "inactive") return false;
-          return true;
-        });
-
-        if (!rows.length) { status.textContent = "No importable rows (all inactive or missing email)."; input.value=""; return; }
-
-        // Role mapping, from the file's Status or Role column if it has one:
-        // "Admin" -> admin;  anything else -> volunteer;  "Inactive" was skipped above.
-        // A file with no such column adds new people as volunteers and leaves the role of people already here alone
-        // (otherwise importing a plain name-and-email list would turn every admin into a volunteer).
-        const getRole = s => (s === "admin" || s === "system admin" || s === "coordinator") ? "admin" : "member";
-
-        if (!confirm(`Import ${rows.length} users?\n` + (statusCol
-              ? `• ${statusCol} "Admin" → Admin\n• Everyone else → Volunteer\n• Inactive → Skipped\n\nExisting users with matching email will be updated.`
-              : `The file has no Status or Role column, so:\n• New people are added as Volunteers\n• People already here keep their role\n\nExisting users with matching email get the name from the file.`))) {
-          input.value=""; status.style.display="none"; return;
-        }
-
-        status.textContent = `Importing 0 / ${rows.length}...`;
-        let done = 0; let skipped = 0;
-
-        const existing = await getDocs(collection(db,"users"));
-        const emailMap = {};
-        existing.forEach(d => {
-          const u = d.data();
-          if (u.email) emailMap[u.email.toLowerCase()] = d.id;
-        });
-
-        for (const r of rows) {
-          try {
-            const existingId = emailMap[r.email];
-            const userData = { displayName: r.name, email: r.email };
-            if (statusCol || !existingId) userData.role = getRole(r.status);   // no role in the file: people already here keep theirs
-            if (existingId) { await updateDoc(doc(db,"users",existingId), userData); }
-            else             { await addDoc(collection(db,"users"), userData); }
-            done++;
-          } catch(e) { skipped++; }
-          status.textContent = `Importing ${done} / ${rows.length}...`;
-        }
-
-        status.textContent = `Done — ${done} imported, ${skipped} skipped.`;
-        input.value = "";
-        window.loadUsers();
-
-      } catch(e) {
-        status.textContent = "Error: " + e.message;
-        input.value = "";
-      }
     };
 
     window._userFilter = "all";
@@ -4033,7 +3503,6 @@
           <div class="user-actions">
             <button class="user-btn" onclick="editUser('${u.id}')"><svg class=ic aria-hidden=true><use href=#ic-pencil></use></svg> Edit</button>
             <button class="user-btn" onclick="sendReset('${escJ(u.email)}')"><svg class=ic aria-hidden=true><use href=#ic-key-round></use></svg> Reset Password</button>
-            <button class="user-btn" onclick="showUserDocuments('${u.id}')"><svg class=ic aria-hidden=true><use href=#ic-file-text></use></svg> Documents</button>
           </div>`;
         c.appendChild(card);
       });
@@ -4121,643 +3590,8 @@
       modal.style.display = "flex";
     };
 
-    window._allIssuedGear = [];
-    window._issuedFilter  = "out";
-
-    window.setIssuedFilter = function(f, el) {
-      window._issuedFilter = f;
-      window._issuedSelectedMember = null;
-      document.querySelectorAll("#tab-issued .user-filter-btn").forEach(b => b.classList.remove("active"));
-      if (el) el.classList.add("active");
-      window.renderIssuedGear();
-    };
-
-    window.filterIssuedGear = function() { window.renderIssuedGear(); };
-
-    window.loadIssuedGear = function() {
-      const c = document.getElementById("issued-list"); if (!c) return;
-      c.innerHTML = '<div class="loading">Loading...</div>';
-      const u = onSnapshot(collection(db,"issuedGear"),
-        snap => {
-          window._allIssuedGear = [];
-          snap.forEach(d => window._allIssuedGear.push({id:d.id, ...d.data()}));
-          window._allIssuedGear.sort((a,b) => (b.dateIssued?.seconds||0) - (a.dateIssued?.seconds||0));
-          window.renderIssuedGear();
-        },
-        err => {
-          console.error("loadIssuedGear error:", err);
-          c.innerHTML = '<div class="empty" style="color:var(--red)">Error loading issued equipment: ' + err.message + '</div>';
-        }
-      );
-      unsubs.push(u);
-    };
-
-    window._issuedSelectedMember = null;
-
-    window.renderIssuedGear = function() {
-      const c = document.getElementById("issued-list"); if (!c) return;
-      const f = window._issuedFilter;
-      const q = (document.getElementById("issued-search")?.value || "").toLowerCase().trim();
-
-      // ── ISSUED OUT: grouped-by-member view ──
-      if (f === "out") {
-        // If a member is selected, show their items only
-        if (window._issuedSelectedMember) {
-          renderMemberGearDetail(window._issuedSelectedMember, q);
-          return;
-        }
-        renderMemberList(q);
-        return;
-      }
-
-      // ── STORAGE / ALL: flat list view ──
-      let items = window._allIssuedGear.slice();
-      if (f === "storage") items = items.filter(i => i.status === "storage");
-
-      if (q) items = items.filter(i =>
-        (i.responderName||"").toLowerCase().includes(q) ||
-        (i.itemName||"").toLowerCase().includes(q) ||
-        (i.unitNumber||"").toLowerCase().includes(q)
-      );
-
-      c.innerHTML = "";
-
-      // Storage summary card
-      if (f === "storage" && !q) {
-        const storageAll = window._allIssuedGear.filter(i => i.status === "storage");
-        if (storageAll.length) {
-          // Group by item name for summary
-          const counts = {};
-          let totalValue = 0;
-          storageAll.forEach(i => {
-            const key = i.itemName || "Unknown";
-            counts[key] = (counts[key] || 0) + 1;
-            totalValue += parseFloat(i.replacementValue) || 0;
-          });
-          const summaryCard = document.createElement("div");
-          summaryCard.className = "summary-card";
-          summaryCard.style.marginBottom = "16px";
-          summaryCard.innerHTML = `
-            <div class="summary-title"><svg class=ic aria-hidden=true><use href=#ic-warehouse></use></svg> In Storage — ${storageAll.length} item${storageAll.length!==1?"s":""} &nbsp;<span style="font-size:.78rem;color:var(--sky);font-weight:400;">Total value: $${totalValue.toFixed(2)}</span></div>
-            <div class="summary-grid">
-              ${Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([name,count])=>`
-                <div class="summary-row">
-                  <span class="sum-name">${name}</span>
-                  <span class="sum-pill sum-avail">${count}</span>
-                </div>`).join("")}
-            </div>`;
-          c.appendChild(summaryCard);
-        }
-      }
-
-      if (!items.length) { c.innerHTML += '<div class="empty">No issued equipment found.</div>'; return; }
-      items.forEach(i => c.appendChild(buildGearCard(i)));
-    };
-
-    function renderMemberList(q) {
-      const c = document.getElementById("issued-list");
-      const issuedItems = window._allIssuedGear.filter(i => i.status === "issued");
-
-      // Group by responderId
-      const byMember = {};
-      issuedItems.forEach(i => {
-        const key = i.responderId || i.responderName || "unknown";
-        if (!byMember[key]) byMember[key] = { responderName: i.responderName, unitNumber: i.unitNumber, responderId: i.responderId, items: [] };
-        byMember[key].items.push(i);
-      });
-
-      let members = Object.values(byMember);
-      if (q) members = members.filter(m =>
-        (m.responderName||"").toLowerCase().includes(q) ||
-        (m.unitNumber||"").toLowerCase().includes(q) ||
-        m.items.some(i => (i.itemName||"").toLowerCase().includes(q))
-      );
-      members.sort((a,b) => byName(a.responderName, b.responderName));
-
-      c.innerHTML = "";
-      if (!members.length) { c.innerHTML = '<div class="empty">No volunteers currently have equipment issued.</div>'; return; }
-
-      members.forEach(m => {
-        const card = document.createElement("div");
-        card.className = "user-card";
-        card.style.cursor = "pointer";
-        card.innerHTML = `
-          <div class="user-info-row">
-            <div class="user-avatar">${(m.responderName||"?")[0].toUpperCase()}</div>
-            <div class="user-details">
-              <div class="user-display-name">${escH(m.responderName||"Unknown")}</div>
-              <div class="user-email">${m.unitNumber?(m.unitNumber+" &bull; "):""}${m.items.length} item${m.items.length!==1?"s":""} issued</div>
-            </div>
-            <div class="user-role-badge role-admin"><svg class=ic aria-hidden=true><use href=#ic-chevron-right></use></svg></div>
-          </div>`;
-        card.onclick = () => {
-          window._issuedSelectedMember = m.responderId || m.responderName;
-          window.renderIssuedGear();
-        };
-        c.appendChild(card);
-      });
-    }
-
-    function renderMemberGearDetail(memberKey, q) {
-      const c = document.getElementById("issued-list");
-      let items = window._allIssuedGear.filter(i => i.status === "issued" && (i.responderId === memberKey || i.responderName === memberKey));
-      const memberName = items[0]?.responderName || "Volunteer";
-
-      if (q) items = items.filter(i => (i.itemName||"").toLowerCase().includes(q));
-
-      c.innerHTML = "";
-      const backRow = document.createElement("div");
-      backRow.className = "user-btn";
-      backRow.style.cssText = "display:inline-block;margin-bottom:12px;cursor:pointer;";
-      backRow.innerHTML = `<svg class=ic aria-hidden=true><use href=#ic-arrow-left></use></svg> Back to all volunteers`;
-      backRow.onclick = () => { window._issuedSelectedMember = null; window.renderIssuedGear(); };
-      c.appendChild(backRow);
-
-      const heading = document.createElement("div");
-      heading.style.cssText = "font-family:'Barlow Condensed',sans-serif;font-size:1.1rem;font-weight:700;color:var(--text);margin-bottom:10px;";
-      heading.textContent = "Equipment issued to " + memberName;
-      c.appendChild(heading);
-
-      if (!items.length) {
-        const empty = document.createElement("div");
-        empty.className = "empty";
-        empty.textContent = "No items match.";
-        c.appendChild(empty);
-        return;
-      }
-      items.forEach(i => c.appendChild(buildGearCard(i)));
-    }
-
-    function buildGearCard(i) {
-      const card = document.createElement("div");
-      card.className = "user-card";
-      const issuedDate = i.dateIssued?.toDate ? i.dateIssued.toDate().toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"}) : "—";
-      const isStorage  = i.status === "storage";
-      const badgeLabel = isStorage ? "In Storage" : "Issued";
-      const badgeClass = isStorage ? "role-dispatcher" : "role-admin";
-      const subLine = isStorage
-        ? "In storage &bull; Added " + issuedDate
-        : (i.responderName||"Unknown") + (i.unitNumber?(" &bull; "+i.unitNumber):"") + " &bull; Issued " + issuedDate;
-      card.innerHTML = `
-        <div class="user-info-row">
-          <div class="user-avatar">${isStorage ? "<svg class=ic aria-hidden=true><use href=#ic-package></use></svg>" : (i.responderName||"?")[0].toUpperCase()}</div>
-          <div class="user-details">
-            <div class="user-display-name">${escH(i.itemName||"—")}</div>
-            <div class="user-email">${subLine}</div>
-            ${i.notes ? `<div style="font-size:.72rem;color:var(--muted);margin-top:2px;">${escH(i.notes)}</div>` : ""}
-            ${(i.manufacturer||i.placeOfPurchase) ? `<div style="font-size:.7rem;color:var(--muted);margin-top:2px;">${[i.manufacturer,i.placeOfPurchase].filter(Boolean).join(" &middot; ")}</div>` : ""}
-            ${i.replacementValue ? `<div style="font-size:.72rem;color:var(--sky);margin-top:2px;"><svg class=ic aria-hidden=true><use href=#ic-circle-dollar-sign></use></svg> $${parseFloat(i.replacementValue).toFixed(2)}</div>` : ""}
-          </div>
-          <div class="user-role-badge ${badgeClass}">${badgeLabel}</div>
-        </div>
-        <div class="user-actions">
-          ${isStorage ? `<button class="user-btn" onclick="issueFromStorage('${i.id}')"><svg class=ic aria-hidden=true><use href=#ic-hand-helping></use></svg> Issue to Volunteer</button>` : ""}
-          ${i.status==="issued" ? `<button class="user-btn" onclick="reassignGear('${i.id}')"><svg class=ic aria-hidden=true><use href=#ic-arrow-left-right></use></svg> Reassign</button>` : ""}
-          ${i.status==="issued" ? `<button class="user-btn" onclick="returnGearToStorage('${i.id}')"><svg class=ic aria-hidden=true><use href=#ic-package-check></use></svg> Return to Storage</button>` : ""}
-          ${i.reorderLink ? `<a href="${i.reorderLink}" target="_blank" class="user-btn" style="text-decoration:none;display:inline-block;"><svg class=ic aria-hidden=true><use href=#ic-shopping-cart></use></svg> Reorder</a>` : ""}
-          <button class="user-btn" onclick="duplicateIssuedGear('${i.id}')"><svg class=ic aria-hidden=true><use href=#ic-copy></use></svg> Duplicate</button>
-          <button class="user-btn" onclick="editIssuedGear('${i.id}')"><svg class=ic aria-hidden=true><use href=#ic-pencil></use></svg> Edit</button>
-          <button class="user-btn" style="color:var(--red)" onclick="deleteIssuedGear('${i.id}')"><svg class=ic aria-hidden=true><use href=#ic-trash-2></use></svg> Delete</button>
-        </div>`;
-      return card;
-    }
-
-    window.showMergeSuggestions = async function() {
-      const modal = document.getElementById("modal");
-      document.getElementById("modal-title").textContent = "Suggested Merges";
-      document.getElementById("modal-confirm").style.display = "none";
-      modal.style.display = "flex";
-
-      const allItems = window._allIssuedGear.filter(i => i.itemName);
-      const uniqueNames = [...new Set(allItems.map(i => i.itemName.trim()))];
-
-      if (uniqueNames.length < 2) {
-        document.getElementById("modal-body").innerHTML = `<div class="empty">Not enough items to suggest merges.</div>`;
-        return;
-      }
-
-      const groups = findGearMergeGroups(allItems);
-      if (!groups.length) {
-        document.getElementById("modal-body").innerHTML = `<div class="empty"><svg class=ic aria-hidden=true><use href=#ic-check></use></svg> No duplicates found.</div>`;
-        return;
-      }
-      window._mergeGroups = groups;
-
-      let html = `<div style="font-size:.78rem;color:var(--muted);margin-bottom:14px;">Found ${groups.length} group${groups.length!==1?"s":""} that look like the same product written differently. Check each one, edit the name to keep, then click Apply.</div>`;
-      window._mergeGroups.forEach((g, gi) => {
-        html += `
-          <div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;">
-            <div style="font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;">Group ${gi+1} &bull; ${g.ids.length} record${g.ids.length!==1?"s":""}</div>
-            <div style="margin-bottom:8px;">
-              ${g.items.map(n=>`<span style="background:var(--surface2);border-radius:4px;padding:2px 7px;margin:2px;display:inline-block;font-size:.78rem;">${escH(n.name)} <span style="color:var(--muted);">&times;${n.count}${n.name!==g.canonical&&n.why?" &middot; "+escH(n.why):""}</span></span>`).join(" ")}
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <span style="font-size:.72rem;color:var(--sky);"><svg class=ic aria-hidden=true><use href=#ic-arrow-right></use></svg></span>
-              <input id="merge-canonical-${gi}" value="${g.canonical.replace(/"/g,'&quot;')}" style="flex:1;padding:6px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.82rem;">
-              <button class="user-btn" onclick="applyMerge(${gi})">Apply</button>
-            </div>
-          </div>`;
-      });
-      document.getElementById("modal-body").innerHTML = html;
-    };
-
-    // ── Smarter duplicate finder for issued gear ──────────────────────
-    // Treats names as the same product when they differ only by spacing/hyphens ("Shop-Vac" / "shopvac"),
-    // plurals ("Jumper Cables" / "Jumper Cable"), word order, small typos ("Reflectve Vest"),
-    // common short forms ("Vacuum" / "Vac", "A/C" / "AC") or filler words ("Set of", "New").
-    const GEAR_SYNONYMS = { vacuum: "vac", vacs: "vac", "a/c": "ac", aircon: "ac", conditioner: "ac", reflector: "reflective",
-      "hi-vis": "hivis", "high-vis": "hivis", "high-visibility": "hivis", visibility: "vis", torch: "flashlight", ext: "extension",
-      extention: "extension", booster: "jump", jumper: "jump", jumpers: "jump", pc: "", pcs: "", lg: "large", lrg: "large", sm: "small", med: "medium" };
-    const GEAR_FILLER = new Set(["the", "a", "an", "and", "with", "for", "of", "new", "set", "piece", "pack", "x", "&"]);
-    function gearTokens(s) {
-      return String(s || "").toLowerCase()
-        .replace(/\b(a\/c|hi-vis|high-vis|high-visibility)\b/g, m => " " + GEAR_SYNONYMS[m] + " ")
-        .replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(Boolean)
-        .map(w => (w in GEAR_SYNONYMS ? GEAR_SYNONYMS[w] : w))
-        .map(w => /(sh|ch|x|ss)es$/.test(w) && w.length > 4 ? w.slice(0, -2) : (/[^s]s$/.test(w) && w.length > 3 ? w.slice(0, -1) : w))
-        .filter(w => w && !GEAR_FILLER.has(w));
-    }
-    function levRatio(a, b) {
-      if (a === b) return 1; if (!a.length || !b.length) return 0;
-      let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-      for (let i = 1; i <= a.length; i++) {
-        const cur = [i];
-        for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-        prev = cur;
-      }
-      return 1 - prev[b.length] / Math.max(a.length, b.length);
-    }
-    // returns a short reason when two names look like the same product, otherwise ""
-    function gearSameProduct(a, b) {
-      const ta = gearTokens(a), tb = gearTokens(b);
-      if (!ta.length || !tb.length) return "";
-      const ca = ta.join(""), cb = tb.join("");
-      if (ca === cb) return "same words";
-      if ([...ta].sort().join(" ") === [...tb].sort().join(" ")) return "word order";
-      // numbers/sizes must agree ("9K" vs "12K", "M18" vs "M12" stay separate)
-      const nums = t => t.filter(w => /\d/.test(w)).sort().join(" ");
-      if (nums(ta) !== nums(tb)) return "";
-      if (Math.min(ca.length, cb.length) >= 6 && levRatio(ca, cb) >= 0.88) return "spelling";
-      // words that match, allowing a small typo in longer words
-      const used = new Set(); let hits = 0;
-      ta.forEach(w => { const k = tb.findIndex((v, i) => !used.has(i) && (v === w || (w.length >= 5 && v.length >= 5 && levRatio(w, v) >= 0.8))); if (k >= 0) { used.add(k); hits++; } });
-      const score = hits / (ta.length + tb.length - hits);
-      if (score >= 0.66 && hits >= 2) return "similar words";
-      if (score === 1) return "spelling";
-      return "";
-    }
-    function findGearMergeGroups(records) {
-      const counts = {}; records.forEach(r => { const n = String(r.itemName || "").trim(); if (n) counts[n] = (counts[n] || 0) + 1; });
-      const names = Object.keys(counts);
-      const parent = names.map((_, i) => i), find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
-      const why = {};
-      for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
-        const r = gearSameProduct(names[i], names[j]);
-        if (r) { parent[find(j)] = find(i); why[names[j]] = why[names[j]] || r; why[names[i]] = why[names[i]] || r; }
-      }
-      const groups = {};
-      names.forEach((n, i) => { (groups[find(i)] = groups[find(i)] || []).push(n); });
-      return Object.values(groups).filter(g => g.length > 1).map(g => {
-        // keep the name used most; on a tie, the longer (more descriptive) one
-        const canonical = g.slice().sort((a, b) => counts[b] - counts[a] || b.length - a.length)[0];
-        return { canonical, items: g.map(n => ({ name: n, count: counts[n], why: why[n] || "" })), ids: records.filter(r => g.includes(String(r.itemName || "").trim())).map(r => r.id) };
-      }).sort((a, b) => b.ids.length - a.ids.length);
-    }
-
-    window.applyMerge = async function(gi) {
-      const g = window._mergeGroups?.[gi];
-      if (!g) return;
-      const canonical = document.getElementById("merge-canonical-"+gi)?.value.trim();
-      if (!canonical) { alert("Please enter a canonical name."); return; }
-      if (!confirm(`Rename ${g.ids.length} record${g.ids.length!==1?"s":""} to "${canonical}"?`)) return;
-      for (const id of g.ids) {
-        await updateDoc(doc(db,"issuedGear",id), { itemName: canonical });
-      }
-      showToast(`${g.ids.length} record${g.ids.length!==1?"s":""} renamed to "${canonical}"`);
-      closeModal();
-    };
-
-    window.showAddToStorage = function() {
-      const modal = document.getElementById("modal");
-      document.getElementById("modal-title").textContent = "Add to Storage";
-      document.getElementById("modal-body").innerHTML = `
-        <div class="form-group"><label>Item Name</label>
-          <input id="ig-item" type="text" placeholder="e.g. Volunteer vest, storage key"></div>
-        <div class="form-group"><label>Manufacturer</label>
-          <input id="ig-manufacturer" type="text" placeholder="e.g. Medline"></div>
-        <div class="form-group"><label>Place of Purchase</label>
-          <input id="ig-purchase" type="text" placeholder="e.g. Amazon"></div>
-        <div class="form-group"><label>Replacement Value ($)</label>
-          <input id="ig-value" type="number" step="0.01" min="0" placeholder="0.00"></div>
-        <div class="form-group"><label>Reorder Link</label>
-          <input id="ig-reorder" type="url" placeholder="https://..."></div>
-        <div class="form-group"><label>Notes (optional)</label>
-          <input id="ig-notes" type="text" placeholder="e.g. Size L, Serial #1234"></div>
-      `;
-      document.getElementById("modal-confirm").textContent = "Add to Storage";
-      document.getElementById("modal-confirm").style.display = "";
-      document.getElementById("modal-confirm").onclick = confirmAddToStorage;
-      modal.style.display = "flex";
-    };
-
-    async function confirmAddToStorage() {
-      const item = document.getElementById("ig-item")?.value.trim();
-      const manufacturer = document.getElementById("ig-manufacturer")?.value.trim() || "";
-      const placeOfPurchase = document.getElementById("ig-purchase")?.value.trim() || "";
-      const replacementValue = parseFloat(document.getElementById("ig-value")?.value) || 0;
-      const reorderLink = document.getElementById("ig-reorder")?.value.trim() || "";
-      const notes = document.getElementById("ig-notes")?.value.trim() || "";
-      if (!item) { alert("Please enter an item name."); return; }
-      await addDoc(collection(db,"issuedGear"), {
-        responderId: "", responderName: "", unitNumber: "",
-        itemName: item,
-        manufacturer, placeOfPurchase, replacementValue, reorderLink,
-        notes,
-        status: "storage",
-        dateIssued: serverTimestamp(),
-        issuedBy: currentUser.displayName || currentUser.email
-      });
-      await addLog({ action:"ADDED", equipmentName: item + " (added to storage)", userId:currentUser.uid, userName:currentUser.displayName||currentUser.email });
-      closeModal();
-      showToast(item + " added to storage");
-    }
-
-    window.issueFromStorage = function(id) {
-      const item = window._allIssuedGear.find(g => g.id === id);
-      if (!item) return;
-      const modal = document.getElementById("modal");
-      document.getElementById("modal-title").textContent = "Issue: " + item.itemName;
-      document.getElementById("modal-body").innerHTML = `
-        <div class="form-group"><label>Volunteer</label>
-          <select id="ig-responder">
-            <option value="">— Select volunteer —</option>
-            ${window._allUsers.map(u=>`<option value="${u.id}" data-name="${escH(u.displayName||u.email)}" data-unit="${escH(u.unitNumber||"")}">${u.unitNumber?u.unitNumber+" — ":""}${escH(u.displayName||u.email)}</option>`).join("")}
-          </select>
-        </div>
-      `;
-      document.getElementById("modal-confirm").textContent = "Issue Item";
-      document.getElementById("modal-confirm").style.display = "";
-      document.getElementById("modal-confirm").onclick = async () => {
-        const sel = document.getElementById("ig-responder");
-        const opt = sel.options[sel.selectedIndex];
-        if (!sel.value) { alert("Please select a volunteer."); return; }
-        await updateDoc(doc(db,"issuedGear",id), {
-          responderId: sel.value,
-          responderName: opt.dataset.name || "",
-          unitNumber: opt.dataset.unit || "",
-          status: "issued",
-          dateIssued: serverTimestamp()
-        });
-        await addLog({ action:"ISSUED", equipmentName: item.itemName + " to " + (opt.dataset.name||""), userId:currentUser.uid, userName:currentUser.displayName||currentUser.email });
-        closeModal();
-        showToast(item.itemName + " issued to " + (opt.dataset.name||""));
-      };
-      modal.style.display = "flex";
-    };
-
-    window.showIssueGear = function() {
-      const storageItems = window._allIssuedGear.filter(i => i.status === "storage");
-      let storageOptions = storageItems.length
-        ? storageItems.map(i => {
-            const name = (i.itemName||"").replace(/"/g,"&quot;");
-            const mfr  = (i.manufacturer||"").replace(/"/g,"&quot;");
-            const pur  = (i.placeOfPurchase||"").replace(/"/g,"&quot;");
-            const reo  = (i.reorderLink||"").replace(/"/g,"&quot;");
-            return '<option value="' + i.id + '" data-name="' + name + '" data-mfr="' + mfr + '" data-purchase="' + pur + '" data-value="' + (i.replacementValue||0) + '" data-reorder="' + reo + '">' + (i.itemName||"Unknown") + (i.manufacturer ? " — " + i.manufacturer : "") + "</option>";
-          }).join("")
-        : '<option value="" disabled>No items in storage</option>';
-
-      const preselectedId = window._issuedSelectedMember;
-      const responderOptions = window._allUsers.map(u => {
-        const sel = u.id === preselectedId ? " selected" : "";
-        const name = escH(u.displayName||u.email);
-        const unit = escH(u.unitNumber||"");
-        const label = escH((u.unitNumber ? u.unitNumber + " \u2014 " : "") + (u.displayName||u.email));
-        return '<option value="' + u.id + '" data-name="' + name + '" data-unit="' + unit + '"' + sel + '>' + label + '</option>';
-      }).join("");
-
-      const existingItems = [...new Map(window._allIssuedGear.filter(i=>i.itemName).map(i=>[i.itemName+"|"+i.manufacturer, i])).values()]
-        .sort((a,b)=>(a.itemName||"").localeCompare(b.itemName||""));
-      const copyOptions = existingItems.map(i => {
-        const n = (i.itemName||"").replace(/"/g,"&quot;");
-        const m = (i.manufacturer||"").replace(/"/g,"&quot;");
-        const p = (i.placeOfPurchase||"").replace(/"/g,"&quot;");
-        const r = (i.reorderLink||"").replace(/"/g,"&quot;");
-        return '<option value="' + i.id + '" data-name="' + n + '" data-mfr="' + m + '" data-purchase="' + p + '" data-value="' + (i.replacementValue||0) + '" data-reorder="' + r + '">' + (i.itemName||"") + (i.manufacturer?" — "+i.manufacturer:"") + "</option>";
-      }).join("");
-
-      const modal = document.getElementById("modal");
-      document.getElementById("modal-title").textContent = "Issue New Item";
-      document.getElementById("modal-body").innerHTML =
-        '<div class="form-group"><label>Volunteer</label>' +
-        '<select id="ig-responder"><option value="">— Select volunteer —</option>' + responderOptions + '</select></div>' +
-        '<div class="form-group"><label>Issue from storage?</label>' +
-        '<select id="ig-source" onchange="onIssueSourceChange()">' +
-        '<option value="storage">Yes — pick from storage</option>' +
-        '<option value="new">No — enter new item details</option>' +
-        '</select></div>' +
-        '<div id="ig-storage-section">' +
-        '<div class="form-group"><label>Select Item from Storage</label>' +
-        '<select id="ig-storage-item" onchange="onStorageItemSelect()">' +
-        '<option value="">— Select item —</option>' + storageOptions + '</select></div></div>' +
-        '<div id="ig-new-section" style="display:none;">' +
-        '<div class="form-group"><label>Copy details from existing item (optional)</label>' +
-        '<select id="ig-copy-from" onchange="onCopyFromExisting()">' +
-        '<option value="">— Or copy from an existing item —</option>' + copyOptions + '</select></div>' +
-        '<div class="form-group"><label>Item Name</label><input id="ig-item" type="text" placeholder="e.g. Volunteer vest, storage key"></div>' +
-        '<div class="form-group"><label>Manufacturer</label><input id="ig-manufacturer" type="text" placeholder="e.g. Medline"></div>' +
-        '<div class="form-group"><label>Place of Purchase</label><input id="ig-purchase" type="text" placeholder="e.g. Amazon"></div>' +
-        '<div class="form-group"><label>Replacement Value ($)</label><input id="ig-value" type="number" step="0.01" min="0" placeholder="0.00"></div>' +
-        '<div class="form-group"><label>Reorder Link</label><input id="ig-reorder" type="url" placeholder="https://..."></div>' +
-        '<div class="form-group"><label>Notes (optional)</label><input id="ig-notes" type="text" placeholder="e.g. Key #12, Vest size L"></div>' +
-        '</div>';
-      document.getElementById("modal-confirm").textContent = "Issue Item";
-      document.getElementById("modal-confirm").style.display = "";
-      document.getElementById("modal-confirm").onclick = confirmIssueGear;
-      modal.style.display = "flex";
-    };
-
-    window.onCopyFromExisting = function() {
-      const sel = document.getElementById("ig-copy-from");
-      const opt = sel.options[sel.selectedIndex];
-      if (!sel.value) return;
-      document.getElementById("ig-item").value        = opt.dataset.name || "";
-      document.getElementById("ig-manufacturer").value = opt.dataset.mfr || "";
-      document.getElementById("ig-purchase").value    = opt.dataset.purchase || "";
-      document.getElementById("ig-value").value       = opt.dataset.value || "";
-      document.getElementById("ig-reorder").value     = opt.dataset.reorder || "";
-      // Reset the dropdown so it doesn't look like it's still selected
-      sel.value = "";
-    };
-
-    window.onIssueSourceChange = function() {
-      const fromStorage = document.getElementById("ig-source").value === "storage";
-      document.getElementById("ig-storage-section").style.display = fromStorage ? "" : "none";
-      document.getElementById("ig-new-section").style.display = fromStorage ? "none" : "";
-    };
-
-    window.onStorageItemSelect = function() {
-      // No-op — data read at confirm time
-    };
-
-    async function confirmIssueGear() {
-      const sel = document.getElementById("ig-responder");
-      const opt = sel.options[sel.selectedIndex];
-      if (!sel.value) { alert("Please select a volunteer."); return; }
-
-      const fromStorage = document.getElementById("ig-source").value === "storage";
-
-      if (fromStorage) {
-        // Issue an existing storage item
-        const storageSel = document.getElementById("ig-storage-item");
-        const storageId = storageSel?.value;
-        if (!storageId) { alert("Please select an item from storage."); return; }
-        await updateDoc(doc(db,"issuedGear",storageId), {
-          responderId:   sel.value,
-          responderName: opt.dataset.name || "",
-          unitNumber:    opt.dataset.unit || "",
-          status:        "issued",
-          dateIssued:    serverTimestamp(),
-          issuedBy:      currentUser.displayName || currentUser.email
-        });
-        const storageOpt = storageSel.options[storageSel.selectedIndex];
-        await addLog({ action:"ISSUED", equipmentName: (storageOpt.dataset.name||"item") + " (from storage) to " + (opt.dataset.name||""), userId:currentUser.uid, userName:currentUser.displayName||currentUser.email });
-        closeModal();
-        showToast((storageOpt.dataset.name||"Item") + " issued to " + (opt.dataset.name||""));
-      } else {
-        // Create a brand new issued item
-        const item = document.getElementById("ig-item")?.value.trim();
-        if (!item) { alert("Please enter an item name."); return; }
-        const manufacturer    = document.getElementById("ig-manufacturer")?.value.trim() || "";
-        const placeOfPurchase = document.getElementById("ig-purchase")?.value.trim() || "";
-        const replacementValue= parseFloat(document.getElementById("ig-value")?.value) || 0;
-        const reorderLink     = document.getElementById("ig-reorder")?.value.trim() || "";
-        const notes           = document.getElementById("ig-notes")?.value.trim() || "";
-        await addDoc(collection(db,"issuedGear"), {
-          responderId: sel.value, responderName: opt.dataset.name||"", unitNumber: opt.dataset.unit||"",
-          itemName: item, manufacturer, placeOfPurchase, replacementValue, reorderLink, notes,
-          status: "issued", dateIssued: serverTimestamp(), issuedBy: currentUser.displayName||currentUser.email
-        });
-        await addLog({ action:"ISSUED", equipmentName: item + " to " + (opt.dataset.name||""), userId:currentUser.uid, userName:currentUser.displayName||currentUser.email });
-        closeModal();
-        showToast(item + " issued to " + (opt.dataset.name||""));
-      }
-    }
-
-    window.returnGearToStorage = async function(id) {
-      const item = window._allIssuedGear.find(g => g.id === id);
-      if (!confirm("Return " + (item?.itemName||"this item") + " to storage?")) return;
-      await updateDoc(doc(db,"issuedGear",id), {
-        status: "storage",
-        responderId: "", responderName: "", unitNumber: "",
-        returnedAt: serverTimestamp()
-      });
-      await addLog({ action:"RETURNED", equipmentName: (item?.itemName||"item") + " (returned to storage)", userId:currentUser.uid, userName:currentUser.displayName||currentUser.email });
-      showToast((item?.itemName||"Item") + " returned to storage");
-    };
-
-    window.reassignGear = function(id) {
-      const item = window._allIssuedGear.find(g => g.id === id);
-      if (!item) return;
-      const modal = document.getElementById("modal");
-      document.getElementById("modal-title").textContent = "Reassign: " + item.itemName;
-      document.getElementById("modal-body").innerHTML = `
-        <div style="font-size:.82rem;color:var(--muted);margin-bottom:10px;">Currently with: ${escH(item.responderName||"Unknown")}</div>
-        <div class="form-group"><label>New Volunteer</label>
-          <select id="ig-responder">
-            <option value="">— Select volunteer —</option>
-            ${window._allUsers.map(u=>`<option value="${u.id}" data-name="${escH(u.displayName||u.email)}" data-unit="${escH(u.unitNumber||"")}">${u.unitNumber?u.unitNumber+" — ":""}${escH(u.displayName||u.email)}</option>`).join("")}
-          </select>
-        </div>
-      `;
-      document.getElementById("modal-confirm").textContent = "Reassign";
-      document.getElementById("modal-confirm").style.display = "";
-      document.getElementById("modal-confirm").onclick = async () => {
-        const sel = document.getElementById("ig-responder");
-        const opt = sel.options[sel.selectedIndex];
-        if (!sel.value) { alert("Please select a volunteer."); return; }
-        const prevName = item.responderName || "Unknown";
-        await updateDoc(doc(db,"issuedGear",id), {
-          responderId: sel.value,
-          responderName: opt.dataset.name || "",
-          unitNumber: opt.dataset.unit || "",
-          status: "issued",
-          dateIssued: serverTimestamp()
-        });
-        await addLog({ action:"ISSUED", equipmentName: item.itemName + " (reassigned from " + prevName + " to " + (opt.dataset.name||"") + ")", userId:currentUser.uid, userName:currentUser.displayName||currentUser.email });
-        closeModal();
-        showToast(item.itemName + " reassigned to " + (opt.dataset.name||""));
-      };
-      modal.style.display = "flex";
-    };
-
-    window.editIssuedGear = async function(id) {
-      const snap = await getDoc(doc(db,"issuedGear",id));
-      const d = snap.data(); if (!d) return;
-      const modal = document.getElementById("modal");
-      document.getElementById("modal-title").textContent = "Edit Issued Item";
-      document.getElementById("modal-body").innerHTML = `
-        <div class="form-group"><label>Volunteer Name</label>
-          <input id="ig-edit-name" type="text" value="${escH(d.responderName||"")}"></div>
-        <div class="form-group"><label>Item Name</label>
-          <input id="ig-edit-item" type="text" value="${escH(d.itemName||"")}"></div>
-        <div class="form-group"><label>Manufacturer</label>
-          <input id="ig-edit-manufacturer" type="text" value="${escH(d.manufacturer||"")}"></div>
-        <div class="form-group"><label>Place of Purchase</label>
-          <input id="ig-edit-purchase" type="text" value="${escH(d.placeOfPurchase||"")}"></div>
-        <div class="form-group"><label>Replacement Value ($)</label>
-          <input id="ig-edit-value" type="number" step="0.01" min="0" value="${d.replacementValue||""}"></div>
-        <div class="form-group"><label>Reorder Link</label>
-          <input id="ig-edit-reorder" type="url" value="${d.reorderLink||""}"></div>
-        <div class="form-group"><label>Notes</label>
-          <input id="ig-edit-notes" type="text" value="${escH(d.notes||"")}"></div>
-        <button class="delete-btn" onclick="deleteIssuedGear('${id}')"><svg class=ic aria-hidden=true><use href=#ic-trash-2></use></svg> Delete Record</button>
-      `;
-      document.getElementById("modal-confirm").textContent = "Save";
-      document.getElementById("modal-confirm").style.display = "";
-      document.getElementById("modal-confirm").onclick = async () => {
-        const responderName = document.getElementById("ig-edit-name")?.value.trim();
-        const itemName = document.getElementById("ig-edit-item")?.value.trim();
-        const manufacturer = document.getElementById("ig-edit-manufacturer")?.value.trim() || "";
-        const placeOfPurchase = document.getElementById("ig-edit-purchase")?.value.trim() || "";
-        const replacementValue = parseFloat(document.getElementById("ig-edit-value")?.value) || 0;
-        const reorderLink = document.getElementById("ig-edit-reorder")?.value.trim() || "";
-        const notes = document.getElementById("ig-edit-notes")?.value.trim() || "";
-        if (!itemName) { alert("Item name required."); return; }
-        await updateDoc(doc(db,"issuedGear",id), { responderName, itemName, manufacturer, placeOfPurchase, replacementValue, reorderLink, notes });
-        closeModal();
-        showToast("Updated");
-      };
-      modal.style.display = "flex";
-    };
-
-    window.duplicateIssuedGear = async function(id) {
-      const snap = await getDoc(doc(db,"issuedGear",id));
-      const d = snap.data(); if (!d) return;
-      if (!confirm("Duplicate \"" + (d.itemName||"this item") + "\"? The copy will be placed In Storage.")) return;
-      await addDoc(collection(db,"issuedGear"), {
-        responderId: "", responderName: "", unitNumber: "",
-        itemName:        d.itemName || "",
-        manufacturer:    d.manufacturer || "",
-        placeOfPurchase: d.placeOfPurchase || "",
-        replacementValue:d.replacementValue || 0,
-        reorderLink:     d.reorderLink || "",
-        notes:           d.notes || "",
-        status: "storage",
-        dateIssued: serverTimestamp(),
-        issuedBy: currentUser.displayName || currentUser.email
-      });
-      showToast("Duplicate of \"" + (d.itemName||"item") + "\" added to storage.");
-    };
-
-    window.deleteIssuedGear = async function(id) {
-      if (!confirm("Delete this issued equipment record? This cannot be undone.")) return;
-      await deleteDoc(doc(db,"issuedGear",id));
-      closeModal();
-      showToast("Record deleted");
-    };
     // ── FULL BACKUP (admin) ──────────────────────────────────────
-    const BACKUP_COLLECTIONS = ["users","equipment","calls","log","issuedGear","userDocuments","deletedAuthEmails","memberEmails","settings"];
+    const BACKUP_COLLECTIONS = ["users","equipment","calls","log","deletedAuthEmails","memberEmails","settings"];
     function toPlain(v) {
       if (v && typeof v.toDate === "function") return { __timestamp: v.toDate().toISOString() };
       if (Array.isArray(v)) return v.map(toPlain);
@@ -4914,7 +3748,6 @@
     }
     window.filterInventory=function(){renderInventory();};
 
-    initCheckoutForm();
     checkFirstTimeSetup();
   </script>
 
@@ -5308,7 +4141,6 @@
     .loc-filter-row select{width:100%;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:'Barlow',sans-serif;font-size:.9rem;outline:none;}
     .eq-loc{color:var(--sky);font-weight:600;}
     .eq-loc-none{color:var(--orange);font-weight:500;}
-    .co-unit-info{font-size:.78rem;color:var(--muted);margin-top:6px;min-height:1em;}
     .staged-loc,.call-item-loc,.qci-loc{font-size:.74rem;color:var(--sky);font-weight:600;}
     .staged-loc{margin-top:2px;}
     .call-item-loc{margin:-2px 0 6px 10px;}
@@ -5333,7 +4165,6 @@
     .waiver-agree input{width:22px;height:22px;flex-shrink:0;margin-top:1px;accent-color:var(--sky);}
     .waiver-agree b{font-size:.9rem;}
     .call-borrower{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font-size:.84rem;margin-bottom:8px;}
-    .call-borrower .due-late{color:var(--red);font-weight:700;}
     .waiver-chip{background:rgba(21,128,61,.12);color:var(--green);border:1px solid rgba(21,128,61,.3);border-radius:20px;padding:3px 10px;font-family:'Barlow',sans-serif;font-size:.72rem;font-weight:700;cursor:pointer;}
     .waiver-missing{font-size:.72rem;color:var(--orange);font-weight:700;}
     .waiver-facts{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:.82rem;margin-bottom:12px;}
@@ -5377,9 +4208,6 @@
 <body>
 <!-- Icons: Lucide (https://lucide.dev), ISC License. Copyright (c) Lucide Icons and Contributors. Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies. THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. Some of these icons are derived from Feather (https://feathericons.com), MIT License, Copyright (c) 2013-present Cole Bemis. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. -->
 <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
-<symbol id="ic-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
-<symbol id="ic-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol>
-<symbol id="ic-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
 <symbol id="ic-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol>
 <symbol id="ic-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M4.929 4.929 19.07 19.071"/></symbol>
 <symbol id="ic-boxes" viewBox="0 0 24 24"><path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3z"/><path d="m7 16.5-4.74-2.85"/><path d="m7 16.5 5-3"/><path d="M7 16.5v5.17"/><path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5z"/><path d="m17 16.5-5-3"/><path d="m17 16.5 4.74-2.85"/><path d="M17 16.5v5.17"/><path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0z"/><path d="M12 8 7.26 5.15"/><path d="m12 8 4.74-2.85"/><path d="M12 13.5V8"/></symbol>
@@ -5387,7 +4215,6 @@
 <symbol id="ic-chart-column" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></symbol>
 <symbol id="ic-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
 <symbol id="ic-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
-<symbol id="ic-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
 <symbol id="ic-circle-dollar-sign" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></symbol>
 <symbol id="ic-circle-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
 <symbol id="ic-clipboard-list" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></symbol>
@@ -5399,15 +4226,12 @@
 <symbol id="ic-factory" viewBox="0 0 24 24"><path d="M12 16h.01"/><path d="M16 16h.01"/><path d="M3 19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a.5.5 0 0 0-.769-.422l-4.462 2.844A.5.5 0 0 1 15 10.5v-2a.5.5 0 0 0-.769-.422L9.77 10.922A.5.5 0 0 1 9 10.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2z"/><path d="M8 16h.01"/></symbol>
 <symbol id="ic-file-chart-column" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 18v-1"/><path d="M12 18v-6"/><path d="M16 18v-3"/></symbol>
 <symbol id="ic-file-pen-line" viewBox="0 0 24 24"><path d="M14.364 13.634a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506l4.013-4.009a1 1 0 0 0-3.004-3.004z"/><path d="M14.487 7.858A1 1 0 0 1 14 7V2"/><path d="M20 19.645V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l2.516 2.516"/><path d="M8 18h1"/></symbol>
-<symbol id="ic-file-text" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
-<symbol id="ic-hand-helping" viewBox="0 0 24 24"><path d="M11 12h2a2 2 0 1 0 0-4h-3c-.6 0-1.1.2-1.4.6L3 14"/><path d="m7 18 1.6-1.4c.3-.4.8-.6 1.4-.6h4c1.1 0 2.1-.4 2.8-1.2l4.6-4.4a2 2 0 0 0-2.75-2.91l-4.2 3.9"/><path d="m2 13 6 6"/></symbol>
 <symbol id="ic-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
 <symbol id="ic-hourglass" viewBox="0 0 24 24"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></symbol>
 <symbol id="ic-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 <symbol id="ic-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
 <symbol id="ic-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
 <symbol id="ic-map-pin" viewBox="0 0 24 24"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></symbol>
-<symbol id="ic-merge" viewBox="0 0 24 24"><path d="m8 6 4-4 4 4"/><path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22"/><path d="m20 22-5-5"/></symbol>
 <symbol id="ic-package" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></symbol>
 <symbol id="ic-package-check" viewBox="0 0 24 24"><path d="M12 22V12"/><path d="m16 17 2 2 4-4"/><path d="M21 11.127V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.32-.753"/><path d="M3.29 7 12 12l8.71-5"/><path d="m7.5 4.27 8.997 5.148"/></symbol>
 <symbol id="ic-package-plus" viewBox="0 0 24 24"><path d="M12 22V12"/><path d="M16 17h6"/><path d="M19 14v6"/><path d="M21 10.535V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.675-.955"/><path d="M3.29 7 12 12l8.71-5"/><path d="m7.5 4.27 8.997 5.148"/></symbol>
@@ -5426,14 +4250,10 @@
 <symbol id="ic-trash-2" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
 <symbol id="ic-triangle-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
 <symbol id="ic-undo-2" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"/></symbol>
-<symbol id="ic-upload" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></symbol>
 <symbol id="ic-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
 <symbol id="ic-user-round" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></symbol>
 <symbol id="ic-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
-<symbol id="ic-warehouse" viewBox="0 0 24 24"><path d="M18 21V10a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1v11"/><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 1.132-1.803l7.95-3.974a2 2 0 0 1 1.837 0l7.948 3.974A2 2 0 0 1 22 8z"/><path d="M6 13h12"/><path d="M6 17h12"/></symbol>
-<symbol id="ic-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></symbol>
 <symbol id="ic-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
-<symbol id="ic-zap" viewBox="0 0 24 24"><path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"/></symbol>
 </svg>
 
 <!-- LOGIN -->
@@ -5493,7 +4313,6 @@
     <div class="tab"            data-tab="mycalls"   onclick="switchTab('mycalls',this)"><svg class=ic aria-hidden=true><use href=#ic-clipboard-list></use></svg> Request Log</div>
     <div class="tab admin-only equipment-manager-visible" data-tab="log"      onclick="switchTab('log',this)"><svg class=ic aria-hidden=true><use href=#ic-history></use></svg> Activity Log</div>
     <div class="tab admin-only equipment-manager-visible" data-tab="reports"  onclick="switchTab('reports',this)"><svg class=ic aria-hidden=true><use href=#ic-file-chart-column></use></svg> Reports</div>
-    <div class="tab admin-only equipment-manager-visible" data-tab="issued"   onclick="switchTab('issued',this)"><svg class=ic aria-hidden=true><use href=#ic-wrench></use></svg> Issued Equipment</div>
     <div class="tab admin-only" data-tab="users"    onclick="switchTab('users',this)"><svg class=ic aria-hidden=true><use href=#ic-users></use></svg> Users</div>
     <div class="tab admin-only" data-tab="settings" onclick="switchTab('settings',this)"><svg class=ic aria-hidden=true><use href=#ic-settings></use></svg> Settings</div>
   </div>
@@ -5516,17 +4335,10 @@
           <div id="co-member-field"></div>
         </div>
       </div>
+      <div class="form-group"><label>Borrower's first and last name *</label><input type="text" id="co-borrower" placeholder="Borrower's full name" autocomplete="off"></div>
+      <div class="form-group"><label>Borrower's address *</label><input type="text" id="co-location" placeholder="Street address and town" autocomplete="off"></div>
+      <div class="form-group"><label>Borrower's phone number *</label><input type="tel" id="co-phone" placeholder="e.g. 732-555-5555"></div>
       <div class="form-group"><label>Notes</label><input type="text" id="co-notes" placeholder="Optional"></div>
-    </div>
-    <div class="co-form">
-      <h3><svg class=ic aria-hidden=true><use href=#ic-user-round></use></svg> Borrower</h3>
-      <div class="form-group"><label>First and last name *</label><input type="text" id="co-borrower" placeholder="Borrower's full name" autocomplete="off"></div>
-      <div class="form-group"><label>Address *</label><input type="text" id="co-location" placeholder="Street address and town" autocomplete="off"></div>
-      <div class="form-row" style="align-items:flex-end;">
-        <div class="form-group"><label>Phone number *</label><input type="tel" id="co-phone" placeholder="e.g. 732-555-5555"></div>
-        <div class="form-group"><label>Estimated return date *</label><input type="date" id="co-return"></div>
-      </div>
-      <div class="form-group"><label>Shul affiliation *</label><input type="text" id="co-shul" placeholder="Shul" autocomplete="off"></div>
     </div>
     <div class="co-form">
       <h3><svg class=ic aria-hidden=true><use href=#ic-package-plus></use></svg> Add Equipment</h3>
@@ -5547,9 +4359,8 @@
         <select id="co-id-select" disabled onchange="onIdSelect()">
           <option value="">— Select type first —</option>
         </select>
-        <div id="co-unit-info" class="co-unit-info"></div>
+        <div class="field-note">Choosing a unit adds it to the list below. Use the X beside an item to take it off.</div>
       </div>
-      <button class="tbtn tbtn-muted" onclick="addItemToCheckout()" style="width:100%;">+ Add Item</button>
       <div id="co-items-list"><div class="empty-small">No items added yet.</div></div>
     </div>
     <div class="co-next">This saves a <b>pending request</b> and holds the equipment. The waiver and &ldquo;picked up&rdquo; come next, on the Pending tab.</div>
@@ -5593,30 +4404,12 @@
     <div id="inventory-list"></div>
   </div>
 
-  <!-- ISSUED EQUIPMENT -->
-  <div id="tab-issued" class="tab-content">
-    <div class="toolbar" style="display:flex;flex-direction:column;gap:8px;">
-      <div style="display:flex;gap:8px;">
-        <button class="tbtn tbtn-primary" onclick="showIssueGear()" style="flex:1">+ Issue Item</button>
-        <button class="tbtn tbtn-muted" onclick="showAddToStorage()" style="flex:1">+ Add to Storage</button>
-      </div>
-      <button class="tbtn tbtn-muted" onclick="showMergeSuggestions()" style="width:100%;"><svg class=ic aria-hidden=true><use href=#ic-merge></use></svg> Suggest Duplicate Merges</button>
-      <input type="text" id="issued-search" placeholder="Search by volunteer or item..." oninput="filterIssuedGear()">
-      <div style="display:flex;gap:6px;">
-        <button class="user-filter-btn active" onclick="setIssuedFilter('out',this)">Issued Out</button>
-        <button class="user-filter-btn" onclick="setIssuedFilter('storage',this)">In Storage</button>
-        <button class="user-filter-btn" onclick="setIssuedFilter('all',this)">All</button>
-      </div>
-    </div>
-    <div id="issued-list"></div>
-  </div>
-
 <!-- SETTINGS -->
   <div id="tab-settings" class="tab-content">
     <div class="section-label"><svg class=ic aria-hidden=true><use href=#ic-settings></use></svg> Admin Settings</div>
     <div class="user-card" style="margin-bottom:16px;">
       <div style="font-family:'Barlow Condensed',sans-serif;font-size:.88rem;font-weight:700;color:var(--sky);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;">Full Backup</div>
-      <div style="font-size:.82rem;color:var(--muted);margin-bottom:10px;line-height:1.5;">Downloads every record (equipment, requests, users, issued gear, logs, documents) to one file on this device. Keep it somewhere safe; it contains people's personal information.</div>
+      <div style="font-size:.82rem;color:var(--muted);margin-bottom:10px;line-height:1.5;">Downloads every record (equipment, requests, users, logs) to one file on this device. Keep it somewhere safe; it contains people's personal information.</div>
       <button class="tbtn tbtn-primary" id="backup-btn" onclick="downloadBackup()" style="width:100%;"><svg class=ic aria-hidden=true><use href=#ic-download></use></svg> Download full backup</button>
       <div id="backup-status" style="font-size:.78rem;color:var(--muted);margin-top:8px;"></div>
     </div>
@@ -5671,16 +4464,7 @@
         <button class="user-filter-btn" onclick="setUserFilter('member',this)">Volunteers</button>
         <button class="user-filter-btn" onclick="setUserFilter('admin',this)">Admins</button>
       </div>
-      <div style="display:flex;gap:8px;">
-        <button class="tbtn tbtn-muted" onclick="exportUsers()" style="flex:1"><svg class=ic aria-hidden=true><use href=#ic-download></use></svg> Export CSV</button>
-        <label class="tbtn tbtn-muted" style="flex:1;text-align:center;cursor:pointer;margin:0;">
-          <svg class=ic aria-hidden=true><use href=#ic-upload></use></svg> Import CSV
-          <input type="file" accept=".xlsx,.csv" id="users-import-input" style="display:none;" onchange="importUsers(this)">
-        </label>
-      </div>
-      <div id="import-status" style="font-size:.78rem;color:var(--muted);display:none;"></div>
-      <button class="tbtn tbtn-muted" onclick="provisionAllAccounts()" style="width:100%;border-color:var(--sky);color:var(--sky);"><svg class=ic aria-hidden=true><use href=#ic-zap></use></svg> Provision Missing Auth Accounts</button>
-      <div id="provision-status" style="font-size:.78rem;color:var(--muted);display:none;"></div>
+      <button class="tbtn tbtn-muted" onclick="exportUsers()" style="width:100%"><svg class=ic aria-hidden=true><use href=#ic-download></use></svg> Export CSV</button>
     </div>
     <div id="users-list"></div>
   </div>
@@ -5796,20 +4580,6 @@
         </button>
       </div>
     </div>
-
-    <div class="report-group">
-      <div class="report-group-title">Issued Equipment</div>
-      <div class="report-row">
-        <button class="report-btn report-pdf" onclick="generateReport('issued','pdf')">
-          
-          <div class="report-label">Issued Equipment<span>PDF</span></div>
-        </button>
-        <button class="report-btn report-excel" onclick="generateReport('issued','excel')">
-          
-          <div class="report-label">Issued Equipment<span>Excel</span></div>
-        </button>
-      </div>
-    </div>
   </div>
 </div>
 
@@ -5854,7 +4624,6 @@
     if (name === "users"    && window.loadUsers)        window.loadUsers();
     if (name === "settings" && window.loadLabelSettings) window.loadLabelSettings();
     if (name === "settings" && window.renderStorageLocations) window.renderStorageLocations();
-    if (name === "issued"   && window.loadIssuedGear)    window.loadIssuedGear();
     if (name === "log"     && window.reloadLog)       window.reloadLog();
     if (name === "pending" && window.renderPendingList) window.renderPendingList();
     if (name === "mycalls" && window.reloadMyCalls)   window.reloadMyCalls();

@@ -185,6 +185,15 @@
     // ── SECURITY HELPERS ─────────────────────────────────────────
     // New accounts get a long random temporary password (never shown anywhere);
     // the member sets their own password from the reset email.
+    function mailProblem(e) {
+      const code = (e && e.code) || "";
+      if (code === "auth/too-many-requests") return "Too many tries. Wait a few minutes, then try again.";
+      if (code === "auth/quota-exceeded") return "Firebase has sent all the password emails it allows for today. Try again tomorrow.";
+      if (code === "auth/network-request-failed") return "No connection. Check the internet, then try again.";
+      if (code === "auth/invalid-email") return "That email address doesn't look right.";
+      if (code === "auth/user-not-found") return "There is no account for that email address. Ask whoever added you which address they used.";
+      return "Could not send the email" + (code ? " (" + code.replace("auth/", "") + ")" : "") + ". Try again in a few minutes.";
+    }
     function tempPassword() {
       const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%";
       const a = new Uint32Array(24); crypto.getRandomValues(a);
@@ -231,8 +240,8 @@
       const email = document.getElementById("l-email").value.trim().toLowerCase();
       const err  = document.getElementById("l-error");
       if (!email) { err.style.color="var(--orange)"; err.textContent="Enter your email first."; return; }
-      try { await sendPasswordResetEmail(auth, email); err.style.color="var(--green)"; err.textContent="If that email has an account, a reset link is on its way."; }
-      catch(e) { err.style.color="var(--red)"; err.textContent="Could not send reset email."; }
+      try { await sendPasswordResetEmail(auth, email); err.style.color="var(--green)"; err.textContent="If there is an account for that exact address, a link to set your password is on its way. Look in Spam or Junk too, and use the link soon: it stops working after a while. Nothing after a few minutes? Ask whoever added you which email address they used."; }
+      catch(e) { err.style.color="var(--red)"; err.textContent = mailProblem(e); }
     };
 
     window.logout = async function() {
@@ -3399,7 +3408,8 @@
             <option value="admin">Admin</option>
           </select></div>
         <div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:.82rem;color:var(--muted);margin-top:4px;line-height:1.5">
-          <svg class=ic aria-hidden=true><use href=#ic-lock></use></svg> They will get an email with a link to set their own password.
+          <svg class=ic aria-hidden=true><use href=#ic-lock></use></svg> They will get an email with a link to set their own password. It often lands in <b>Spam or Junk</b>, and the link stops working after a while.
+          If they miss it, they can get a new one on the sign-in page (Forgot Password?), or you can send one from their card here (Send Password Email).
         </div>
         <div id="u-error" style="color:var(--red);font-size:.82rem;min-height:18px;margin-top:8px"></div>
       `;
@@ -3424,10 +3434,13 @@
         const cred=await createUserWithEmailAndPassword(secondaryAuth,email,tempPassword());
         await updateProfile(cred.user,{displayName:name});
         await setDoc(doc(db,"users",cred.user.uid),{displayName:name,email,role,phone,createdAt:serverTimestamp(),createdBy:currentUser.displayName||currentUser.email});
-        await sendPasswordResetEmail(secondaryAuth,email);
+        let mailed = "";
+        try { await sendPasswordResetEmail(secondaryAuth,email); } catch (mailErr) { mailed = mailProblem(mailErr); }
         await signOut(secondaryAuth);
         await addLog({action:"USER_ADDED",equipmentName:name+" ("+email+") as "+roleVal,userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
-        closeModal(); window.loadUsers(); showToast(name+" added. They'll get an email to set their password.");
+        closeModal(); window.loadUsers();
+        if (mailed) showToast(name+" was added, but the password email was not sent. "+mailed+" Then press Send Password Email on their card.", 12000);
+        else showToast(name+" added. They'll get an email to set their password.");
       } catch(e) {
         if (e.code === "auth/email-already-in-use") {
           // The sign-in already exists. If this person was removed earlier, their old sign-in is on record:
@@ -3438,9 +3451,12 @@
             if (!oldUid) { err.textContent = "That email already has a sign-in that was not made here. Delete it in Firebase (Authentication, Users), then add the person again."; return; }
             await setDoc(doc(db,"users",oldUid),{displayName:name,email,role,phone,createdAt:serverTimestamp(),createdBy:currentUser.displayName||currentUser.email});
             await deleteDoc(doc(db,"deletedAuthEmails",oldUid));
-            await sendPasswordResetEmail(secondaryAuth,email);
+            let mailed = "";
+            try { await sendPasswordResetEmail(secondaryAuth,email); } catch (mailErr) { mailed = mailProblem(mailErr); }
             await addLog({action:"USER_ADDED",equipmentName:name+" ("+email+") as "+roleVal+" (added again)",userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
-            closeModal(); window.loadUsers(); showToast(name+" added again. They'll get an email to set a new password.");
+            closeModal(); window.loadUsers();
+            if (mailed) showToast(name+" was added again, but the password email was not sent. "+mailed+" Then press Send Password Email on their card.", 12000);
+            else showToast(name+" added again. They'll get an email to set a new password.");
           } catch(e2) { err.textContent = "Error: " + e2.message; }
         }
         else err.textContent="Error: "+e.message;
@@ -3501,7 +3517,8 @@
     };
 
     window.sendReset = async function(email) {
-      await sendPasswordResetEmail(auth,email); showToast("Reset email sent to "+email);
+      try { await sendPasswordResetEmail(auth,email); showToast("Password email sent to "+email+". It often lands in Spam or Junk.", 6000); }
+      catch(e) { showToast("Not sent to "+email+". "+mailProblem(e), 9000); }
     };
 
     window.exportUsers = async function() {
@@ -3559,7 +3576,7 @@
           </div>
           <div class="user-actions">
             <button class="user-btn" onclick="editUser('${u.id}')"><svg class=ic aria-hidden=true><use href=#ic-pencil></use></svg> Edit</button>
-            <button class="user-btn" onclick="sendReset('${escJ(u.email)}')"><svg class=ic aria-hidden=true><use href=#ic-key-round></use></svg> Reset Password</button>
+            <button class="user-btn" onclick="sendReset('${escJ(u.email)}')"><svg class=ic aria-hidden=true><use href=#ic-mail></use></svg> Send Password Email</button>
           </div>`;
         c.appendChild(card);
       });
@@ -4097,9 +4114,11 @@
     };
     window.addEventListener("click", e=>{ if(e.target.id==="modal" && !document.getElementById("wv-form")) closeModal(); });
 
-    function showToast(msg) {
+    let _toastTimer = null;
+    function showToast(msg, ms) {
       const t=document.getElementById("toast"); t.textContent=msg; t.classList.add("show");
-      setTimeout(()=>t.classList.remove("show"),2800);
+      clearTimeout(_toastTimer);                          // a newer message is not cut short by an older one's timer
+      _toastTimer = setTimeout(()=>t.classList.remove("show"), ms || 2800);
     }
     window.filterInventory=function(){renderInventory();};
 
@@ -4128,7 +4147,9 @@
     .login-box input:focus{border-color:var(--sky);}
     .login-btn{width:100%;padding:13px;background:linear-gradient(135deg,var(--steel),var(--sky-dim));color:#fff;border:none;border-radius:8px;font-family:'Barlow Condensed',sans-serif;font-size:1.1rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;cursor:pointer;}
     .forgot-btn{width:100%;padding:10px;background:none;border:none;color:var(--muted);font-family:'Barlow',sans-serif;font-size:.82rem;cursor:pointer;margin-top:6px;text-decoration:underline;}
-    #l-error{min-height:18px;font-size:.82rem;margin-top:8px;}
+    #l-error{min-height:18px;font-size:.82rem;margin-top:8px;line-height:1.4;}
+    .login-help{font-size:.76rem;color:var(--muted);line-height:1.5;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);text-align:left;}
+    .login-help b{color:var(--text);}
 
     /* APP */
     #view-app{display:none;}
@@ -4475,6 +4496,7 @@
     /* TOAST */
     #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(80px);background:var(--steel);color:#fff;padding:10px 20px;border-radius:20px;font-size:.88rem;font-weight:600;opacity:0;transition:opacity .3s,transform .3s;z-index:9999;pointer-events:none;}
     #toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+    #toast{width:max-content;max-width:calc(100vw - 32px);text-align:center;line-height:1.35;}
 
     .loading,.empty{text-align:center;color:var(--muted);padding:40px 0;font-size:.88rem;}
 
@@ -4613,8 +4635,8 @@
 <symbol id="ic-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
 <symbol id="ic-hourglass" viewBox="0 0 24 24"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></symbol>
 <symbol id="ic-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
-<symbol id="ic-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
 <symbol id="ic-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+<symbol id="ic-mail" viewBox="0 0 24 24"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></symbol>
 <symbol id="ic-map-pin" viewBox="0 0 24 24"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></symbol>
 <symbol id="ic-package" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></symbol>
 <symbol id="ic-package-check" viewBox="0 0 24 24"><path d="M12 22V12"/><path d="m16 17 2 2 4-4"/><path d="M21 11.127V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.32-.753"/><path d="M3.29 7 12 12l8.71-5"/><path d="m7.5 4.27 8.997 5.148"/></symbol>
@@ -4663,6 +4685,7 @@
     <button class="login-btn" onclick="login()">Sign In</button>
     <button class="forgot-btn" onclick="forgotPassword()">Forgot Password?</button>
     <div id="l-error"></div>
+    <div class="login-help"><b>First time here?</b> Type your email, then press Forgot Password above. You will be emailed a link to set your password. It can take a few minutes, and it often lands in Spam or Junk.</div>
   </div>
 </div>
 

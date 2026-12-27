@@ -946,9 +946,11 @@
     };
 
     // ── SIZES ────────────────────────────────────────────────────
-    // Some equipment comes in sizes: a wheelchair 16, 18 or 20 inches wide; crutches Youth, Adult or Tall. A piece of
-    // equipment can carry a size (its "size" field; empty for equipment that has none). Wherever equipment of one name
-    // has sizes it is shown split up by size: the Inventory summary and list, the pickers on Check Out, and the reports.
+    // Some equipment comes in sizes. A piece of equipment can carry a size (its "size" field; empty for equipment that
+    // has none), chosen from the list below. Wherever equipment of one name has sizes it is shown split up by size: the
+    // Inventory summary and list, the pickers on Check Out, and the reports.
+    // THE SIZES, smallest first. This is the one place to change the list.
+    const SIZES = ["Infant", "Pediatric", "Adult", "Adult Bariatric"];
     const sizeOf = d => String((d && d.size) || "").replace(/\s+/g, " ").trim();
     // The size of an item on a request: what the equipment says now, or (if that equipment was deleted since) what was
     // saved on the request when the item went on it.
@@ -978,25 +980,25 @@
       const want = String(name || "").trim().toLowerCase();
       return [...new Set(Object.entries(equipmentMap).filter(([id, d]) => id !== exceptId && (!want || String(d.name || "").trim().toLowerCase() === want)).map(([, d]) => sizeOf(d)).filter(Boolean))].sort(bySize);
     }
-    // What was typed in a Size box, tidied. If equipment with this name already has that size spelled slightly differently
-    // (18in / 18 IN), the spelling already in use is kept, so one size never turns into two.
+    // A size as it is saved: one of the listed sizes, in its listed spelling. A size from before there was a list is
+    // tidied and kept in the spelling equipment with this name already uses, so one size never turns into two.
     function cleanSize(name, typed, exceptId) {
       const z = String(typed || "").replace(/\s+/g, " ").trim().slice(0, 40), flat = s => s.toLowerCase().replace(/\s+/g, "");
-      return z ? (sizesInUse(name, exceptId).find(s => flat(s) === flat(z)) || z) : "";
+      return z ? (SIZES.find(s => flat(s) === flat(z)) || sizesInUse(name, exceptId).find(s => flat(s) === flat(z)) || z) : "";
     }
-    // The Size box in Add, Bulk Add and Edit Equipment. It suggests the sizes this name already has.
+    // The Size list in Add, Bulk Add and Edit Equipment. A unit that already carries a size that is not on the list
+    // (given before there was a list) keeps it: it is offered as one more choice, for that unit only.
     function sizeFieldHTML(value) {
-      return '<div class="form-group"><label>Size</label>' +
-        '<input id="m-size" type="text" list="m-size-list" value="' + escH(value || "") + '" placeholder="e.g. 18 in, Adult, Large" autocomplete="off" maxlength="40">' +
-        '<datalist id="m-size-list"></datalist>' +
-        '<div class="field-note">Only for equipment that comes in sizes. Equipment with the same name is then split up by size in Inventory and on Check Out. Leave it empty otherwise.</div></div>';
+      const cur = sizeOf({ size: value }), flat = s => s.toLowerCase().replace(/\s+/g, "");
+      const listed = SIZES.find(s => flat(s) === flat(cur));
+      return '<div class="form-group"><label>Size</label><select id="m-size">' +
+        '<option value="">\u2014 No size \u2014</option>' +
+        SIZES.map(s => '<option value="' + escH(s) + '"' + (s === listed ? ' selected' : '') + '>' + escH(s) + '</option>').join("") +
+        (cur && !listed ? '<option value="' + escH(cur) + '" selected>' + escH(cur) + ' (not on the list)</option>' : '') +
+        '</select>' +
+        '<div class="field-note">Only for equipment that comes in sizes. Equipment with the same name is then split up by size in Inventory and on Check Out. Leave it on No size otherwise.</div></div>';
     }
-    window.fillSizeList = function() {
-      const list = document.getElementById("m-size-list"); if (!list) return;
-      const name = (document.getElementById("m-name") || {}).value || "";
-      const own = name.trim() ? sizesInUse(name) : [];
-      list.innerHTML = (own.length ? own : sizesInUse("")).map(s => '<option value="' + escH(s) + '">').join("");
-    };
+    window.fillSizeList = function() {};   // the Size box used to suggest sizes as a name was typed; it is a fixed list now
 
     // The Size picker on Check Out and in "Add to Request". It shows only for a type that has sizes. Then a size has to
     // be chosen before a unit, and the unit list holds only that size. Sizes with nothing available are listed but
@@ -2606,7 +2608,7 @@
       document.getElementById("modal-confirm").textContent = "Add All Units";
       document.getElementById("modal-confirm").style.display = "";
       document.getElementById("modal-confirm").onclick = confirmBulkAdd;
-      document.getElementById("m-size").addEventListener("input", previewBulk);
+      document.getElementById("m-size").addEventListener("change", previewBulk);
       fillSizeList();
       modal.style.display = "flex";
     };
@@ -3575,8 +3577,11 @@
     let _mapsLoadedKey = "";
     let _mapsLib = null;             // Google's "places" library, once it has arrived
     let _mapsLoadFailed = false;     // the Google Maps file could not be fetched
-    let _mapsRefused = false;        // Google would not accept the key for this website
+    let _mapsRefused = false;        // Google has reported, for the page as a whole, that it will not accept the key here
+    let _mapsNotes = [];             // Google's own names for what is wrong, as it writes them to the browser's console
+    let _mapsNewWorked = false;      // the newer Places service has answered on this page
     let _mapsOlder = false;          // true once the newer Places service has refused and the older one answered instead
+    let _mapsOlderAt = 0;            // when the older Places service was last asked
     let _mapsOldService = null, _mapsOldPlaces = null;
     let _mapsToken = null;           // groups the typing of one address into one session, which is how Google bills it
     let _mapsTests = 0;
@@ -3593,13 +3598,38 @@
       ADDRESS_BOXES.forEach(id => attachAddressSuggest(document.getElementById(id)));
     }
 
+    // Google gives its reason for a refusal only in the browser's console, as a name ending in "MapError". This keeps
+    // those names, so that Settings can pass the reason on. Whatever is written to the console still goes there, unchanged.
+    function noteGoogleErrors() {
+      ["error", "warn"].forEach(kind => {
+        const real = console[kind];
+        if (typeof real !== "function" || real.__bcNotes) return;
+        const noting = function(...args) {
+          try {
+            const text = args.map(a => (typeof a === "string" ? a : (a && a.message) || "")).join(" ");
+            (text.match(/\b[A-Z][A-Za-z]*Map(?:Error|Warning)\b/g) || []).forEach(name => {
+              const older = /Legacy/.test(name) || /Places API error|legacy API/i.test(text);     // about the older Places service, not the key
+              if (!_mapsNotes.some(n => n.name === name && n.older === older)) _mapsNotes.push({ name, older });
+            });
+          } catch (e) {}
+          return real.apply(console, args);
+        };
+        noting.__bcNotes = true;
+        console[kind] = noting;
+      });
+    }
+
     function loadGoogleMaps() {
       if (_mapsLoad) return _mapsLoad;
       _mapsLoadedKey = _mapsKey;
+      noteGoogleErrors();
       _mapsLoad = new Promise(resolve => {
-        // Google calls this when it will not accept the key on this website. It can come after the first answers,
-        // so if Settings is open, its line is checked again.
+        // Google calls this when it will not accept the key on this website. It gives no reason. It can come after the
+        // first answers, so if Settings is open, its line is checked again.
+        // Asking the older Places service in a Google project that does not have it also ends up here. That says
+        // nothing about the key, so a call that comes right after the older service was asked is left alone.
         window.gm_authFailure = () => {
+          if (Date.now() - _mapsOlderAt < 5000) return;
           _mapsRefused = true;
           const line = document.getElementById("maps-status");
           if (line && line.offsetParent !== null) window.testMapsKey();
@@ -3630,8 +3660,10 @@
         const request = { input: typed, types: ["geocode"], componentRestrictions: { country: "us" } };
         const token = session ? mapsSession() : null;
         if (token) request.sessionToken = token;
+        _mapsOlderAt = Date.now();
         service.getPlacePredictions(request, (list, status) => {
           clearTimeout(giveUp);
+          if (status !== "OK" && status !== "ZERO_RESULTS") _mapsOlderAt = Date.now();
           if (status === "OK") resolve((list || []).slice(0, 5).map(p => ({ text: p.description, pick: () => olderFullAddress(p, token) })));
           else if (status === "ZERO_RESULTS") resolve([]);
           else reject(new Error(String(status)));
@@ -3662,6 +3694,7 @@
         const token = session ? mapsSession() : null;
         if (token) request.sessionToken = token;
         const { suggestions } = await _mapsLib.AutocompleteSuggestion.fetchAutocompleteSuggestions(request);
+        _mapsNewWorked = true;
         return (suggestions || []).map(s => s.placePrediction).filter(p => predictionText(p)).slice(0, 5).map(p => ({
           text: predictionText(p),
           pick: async () => {
@@ -3679,7 +3712,10 @@
           }
         }));
       } catch (newer) {
-        // The newer Places service is not switched on for this key. Try the older one before giving up.
+        // The newer Places service will not answer. If it has never answered on this page, the key may be from a Google
+        // project that only has the older service, so that is tried before giving up. Once the newer one has worked,
+        // a failure is just a failure (a dropped connection, say), and the older service is left alone.
+        if (_mapsNewWorked) throw newer;
         try { const list = await olderSuggestions(typed, session); _mapsOlder = true; return list; }
         catch (older) { throw newer; }
       }
@@ -3778,17 +3814,32 @@
       await loadGoogleMaps();
       if (_mapsLoadFailed || !_mapsLib) { say("bad", "Not working: Google Maps could not be loaded. Check the internet connection, then reload this page."); return; }
       let list = null, said = "";
-      try { list = await addressSuggestions("1 Main St", false); } catch (e) { said = String((e && e.message) || e).slice(0, 300); }
+      try { list = await addressSuggestions("1 Main St", false); }
+      catch (e) { said = String((e && e.message) || e).slice(0, 300); if (e && typeof e.code === "string" && !said.includes(e.code)) said += " (" + e.code + ")"; }
       if (list === null && !_mapsRefused) await new Promise(r => setTimeout(r, 800));      // give Google a moment to say it refused the key
       if (list !== null && !_mapsRefused) { _mapsFails = 0; say("ok", "Working" + (_mapsOlder ? ", through Google's older Places service" : "") + "." + (list.length ? " Example: " + list[0].text : "")); return; }
       _mapsFails = 3;                // known not to work: the address boxes stop asking until a test succeeds or the page is reloaded
-      const google = said ? " Google said: " + said : "";
-      const slow = " Google can take a few minutes to apply a change.";
-      if (_mapsRefused) say("bad", "Not working: Google refused this key on this website. In Google Cloud, open the key and check that " + location.origin + " is listed under Website restrictions, and that Maps JavaScript API is switched on and allowed for the key. Then reload this page." + slow + google);
-      else if (/refer+er/i.test(said)) say("bad", "Not working: Google refused this key for this website. In Google Cloud, open the key and add " + location.origin + " under Website restrictions. Then press Test." + slow + google);
-      else if (/not valid|invalid/i.test(said)) say("bad", "Not working: Google says this key is not valid. Check that the whole key was pasted." + google);
-      else say("bad", "Not working: the key loaded, but Google would not give address suggestions. In Google Cloud, switch on Places API (New) in the key's project. If the key has API restrictions, add Places API (New) to them. Then press Test." + slow + google);
+      say("bad", mapsProblem(said));
     };
+    // What to tell an Admin when Google will not give suggestions. When Google named its reason (in the console), that
+    // decides it. Otherwise Google's own words do, if they point somewhere. Otherwise, everything worth checking, in order.
+    function mapsProblem(said) {
+      const site = location.origin, slow = " Google can take a few minutes to apply a change.";
+      const names = _mapsNotes.filter(n => !n.older).map(n => n.name), has = name => names.includes(name);
+      const next = _mapsRefused ? " Then reload this page." : " Then press Test.";
+      let what;
+      if (has("RefererNotAllowedMapError") || (!names.length && /refer+er/i.test(said))) what = "the key is limited to other websites. In Google Cloud, open the key and add " + site + " under Website restrictions." + next + slow;
+      else if (has("InvalidKeyMapError") || (!names.length && /not valid|invalid/i.test(said))) what = "Google does not recognize this key. In Google Cloud, copy the whole key again (Credentials, the key, Show key), paste it here and press Save Key.";
+      else if (has("ApiNotActivatedMapError")) what = "Maps JavaScript API is not switched on in the key's Google Cloud project. Switch it on there (APIs and Services, Library)." + next + slow;
+      else if (has("ApiTargetBlockedMapError")) what = "the key's list of allowed APIs leaves out Maps JavaScript API. In Google Cloud, open the key and add Maps JavaScript API and Places API (New) to that list." + next + slow;
+      else if (has("BillingNotEnabledMapError")) what = "billing is not switched on for the key's Google Cloud project." + next + slow;
+      else if (has("ExpiredKeyMapError")) what = "Google says the key has expired. It also says that about a key made in the last few minutes, so wait a few minutes first." + next;
+      else if (has("DeletedApiProjectMapError")) what = "the key's Google Cloud project has been deleted. Use a key from another project.";
+      else if (has("OverQuotaMapError")) what = "the key has used up its allowance for now.";
+      else if (!names.length && /has not been used in project|is disabled|not enabled/i.test(said)) what = "Places API (New) is not switched on in the key's Google Cloud project. Switch it on there (APIs and Services, Library). If the key has a list of allowed APIs, add Places API (New) to it." + next + slow;
+      else what = "Google refused this key without saying why. In Google Cloud, check these in order: (1) the key pasted here is the whole key, exactly as Google shows it; (2) the key's project has billing switched on; (3) Maps JavaScript API and Places API (New) are both switched on, and both on the key's list of allowed APIs; (4) if the key is limited to websites, " + site + " is one of them." + next + slow;
+      return "Not working: " + what + (names.length ? " Google's name for the problem: " + names.join(", ") + "." : "") + (said ? " Google said: " + said : "");
+    }
     window.saveMapsKey = async function() {
       const box = document.getElementById("maps-key");
       const key = box.value.trim();

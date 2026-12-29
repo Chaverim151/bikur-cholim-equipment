@@ -34,11 +34,21 @@
     ], 0);
   </script>
 
+  <script>
+    // If the app's own code cannot start (no connection, or an internet filter that blocks Google's services), the page
+    // would look normal while its buttons did nothing. These stand in until the app starts, and say what is wrong.
+    (function () {
+      var TEXT = "This page could not load its sign-in service. Check the internet connection and reload the page. If this phone or computer has an internet filter, it needs to allow gstatic.com, googleapis.com and firebaseapp.com.";
+      function say() { if (window.__bcStarted) return; var e = document.getElementById("l-error"); if (e) { e.style.color = "var(--red)"; e.textContent = TEXT; } }
+      window.login = say; window.forgotPassword = say; window.__bcNotStarted = say;
+      setTimeout(say, 12000);
+    })();
+  </script>
   <script type="module">
     import { initializeApp }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
     import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
-             sendPasswordResetEmail, createUserWithEmailAndPassword, updateProfile,
+             sendPasswordResetEmail, createUserWithEmailAndPassword, updateProfile, updatePassword, deleteUser,
              browserLocalPersistence, setPersistence }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
     import { getFirestore, collection, doc, getDocs, getDoc, addDoc, updateDoc,
@@ -151,7 +161,7 @@
         try { approved = (await getDoc(doc(db, "memberEmails", String(user.email || "").toLowerCase()))).exists(); }
         catch(e) { checkFailed = e.code !== "permission-denied"; }
         if (!approved) {
-          _sessionActive = false;
+          _sessionActive = false; _mustChangePassword = false;
           await signOut(auth);
           const gateErr = document.getElementById("l-error");
           if (gateErr) {
@@ -171,6 +181,7 @@
         } catch(e) { currentRole = "member"; currentUserUnit = null; }
         showApp();
         startInactivityWatcher();
+        if (_mustChangePassword) showOwnPassword(false);
       } else if (user && !_sessionActive) {
         // Auto-login blocked — sign out silently
         await signOut(auth);
@@ -194,12 +205,30 @@
       if (code === "auth/user-not-found") return "There is no account for that email address. Ask whoever added you which address they used.";
       return "Could not send the email" + (code ? " (" + code.replace("auth/", "") + ")" : "") + ". Try again in a few minutes.";
     }
+    // A temporary password: three groups of four, lower-case letters and digits, without the ones that get mistaken
+    // for each other (i l o 0 1). About 59 bits: far more than can be guessed through the sign-in page.
+    const TEMP_PW_CHARS = "abcdefghjkmnpqrstuvwxyz23456789";
+    const TEMP_PW = /^[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}$/;
     function tempPassword() {
-      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%";
-      const a = new Uint32Array(24); crypto.getRandomValues(a);
-      return Array.from(a, n => chars[n % chars.length]).join("");
+      const n = TEMP_PW_CHARS.length, limit = Math.floor(0x100000000 / n) * n, out = [];
+      while (out.length < 12) { const a = new Uint32Array(16); crypto.getRandomValues(a); for (const v of a) if (v < limit && out.length < 12) out.push(TEMP_PW_CHARS[v % n]); }   // every character equally likely
+      return out.slice(0, 4).join("") + "-" + out.slice(4, 8).join("") + "-" + out.slice(8).join("");
+    }
+    const isTempPassword = pw => TEMP_PW.test(String(pw || ""));
+    // Firebase's names for "wrong email or password" (it has used several, and does not say which of the two is wrong).
+    const WRONG_SIGN_IN = ["auth/user-not-found", "auth/wrong-password", "auth/invalid-credential", "auth/invalid-login-credentials"];
+    // Why a sign-in did not work, in plain words, with what to do next.
+    function signInProblem(e) {
+      const code = (e && e.code) || "";
+      if (WRONG_SIGN_IN.includes(code)) return "Incorrect email or password. A temporary password is typed with its dashes. Forgot your password? Press Forgot Password, or ask an admin for a temporary one.";
+      if (code === "auth/invalid-email") return "That email address doesn't look right.";
+      if (code === "auth/too-many-requests") return "Too many wrong tries, so sign-in is paused for this email. Wait a few minutes, then try again.";
+      if (code === "auth/user-disabled") return "This sign-in has been turned off. Ask an admin.";
+      if (code === "auth/network-request-failed") return "Could not reach the sign-in service. Check the internet connection. An internet filter on this phone or computer may be blocking googleapis.com.";
+      return (e && e.message) || "Could not sign in. Try again.";
     }
     // Sign-in is by email and password. This organization has no unit numbers.
+    let _mustChangePassword = false;
 
     window.togglePasswordVisibility = function() {
       const input  = document.getElementById("l-pass");
@@ -218,22 +247,28 @@
 
     window.login = async function() {
       const email = document.getElementById("l-email").value.trim().toLowerCase();
-      const pass = document.getElementById("l-pass").value.trim();
+      const typed = document.getElementById("l-pass").value;
       const err  = document.getElementById("l-error");
       err.textContent = ""; err.style.color = "var(--red)";
-      if (!email || !pass) { err.textContent = "Enter your email and password."; return; }
-      try {
-        _sessionActive = true;
-        await signInWithEmailAndPassword(auth, email, pass);
+      if (!email || !typed.trim()) { err.textContent = "Enter your email and password."; return; }
+      // Tried as typed; then, if that is refused, as a temporary password tidied up (lower case, no spaces round it);
+      // then with the spaces at its ends taken off, which is how every password used to be sent.
+      const tidy = typed.trim(), tries = [typed];
+      if (isTempPassword(tidy.toLowerCase()) && !tries.includes(tidy.toLowerCase())) tries.push(tidy.toLowerCase());
+      if (!tries.includes(tidy)) tries.push(tidy);
+      let problem = null;
+      for (const pass of tries) {
+        try {
+          _sessionActive = true;
+          _mustChangePassword = isTempPassword(pass);
+          await signInWithEmailAndPassword(auth, email, pass);
+          problem = null; break;
+        } catch(e) {
+          problem = e;
+          if (!WRONG_SIGN_IN.includes(e.code)) break;
+        }
       }
-      catch(e) {
-        _sessionActive = false;
-        const codes = ["auth/user-not-found","auth/wrong-password","auth/invalid-credential"];
-        if (codes.includes(e.code)) err.textContent = "Incorrect email or password.";
-        else if (e.code==="auth/invalid-email") err.textContent = "That email address doesn't look right.";
-        else if (e.code==="auth/too-many-requests") err.textContent = "Too many attempts. Try later.";
-        else err.textContent = e.message;
-      }
+      if (problem) { _sessionActive = false; _mustChangePassword = false; err.textContent = signInProblem(problem); }
     };
 
     window.forgotPassword = async function() {
@@ -246,6 +281,8 @@
 
     window.logout = async function() {
       _sessionActive = false;
+      _mustChangePassword = false;
+      const fp = document.getElementById("force-pw"); if (fp) fp.remove();
       stopInactivityWatcher();
       unsubs.forEach(u=>u()); unsubs=[];
       await signOut(auth);
@@ -315,6 +352,7 @@
     function showApp() {
       document.getElementById("view-login").style.display = "none";
       document.getElementById("view-app").style.display   = "block";
+      try { switchTab("checkout", document.querySelector('.tab[data-tab="checkout"]')); } catch (e) {}   // start on Check Out, not on the tab the person before left open
       document.getElementById("user-name").textContent = currentUser.displayName || currentUser.email;
       const isDispatcherUser = currentRole === "dispatcher";
       const isEquipManager   = currentRole === "equipment_manager";
@@ -1113,8 +1151,8 @@
       // (A waiver saved before version 10 has no answers of its own for most of these: it shows what the request holds.)
       const rows = [
         [WAIVER_Q.types, (w.equipmentTypes || []).join(", ")],
-        [WAIVER_Q.checkOut, w.checkOutDate],
-        [WAIVER_Q.estReturn, w.estReturnDate || fmtYmd(call.estReturnDate)],
+        [WAIVER_Q.checkOut, fmtYmd(w.checkOutDate)],
+        [WAIVER_Q.estReturn, fmtYmd(w.estReturnDate || call.estReturnDate)],
         [WAIVER_Q.name, w.name || call.borrowerName], [WAIVER_Q.address, w.address || call.location], [WAIVER_Q.phone, w.phone || call.callerPhone],
         [WAIVER_Q.shul, w.shul || call.shul],
         [WAIVER_Q.today, fmtYmd(w.todayDate)],
@@ -1225,6 +1263,8 @@
     // every one required, as on the form. What the request already holds (the equipment, the borrower's name, address
     // and phone) and today's date are filled in to begin with, so nobody types them a second time. They can still be
     // changed, as on the form. The answers are saved inside the waiver, so they cannot be changed afterwards.
+    // Each answer is asked for as the kind of thing it is (version 13): the three dates are picked from a calendar, the
+    // phone number has to be a phone number, and the address gets the same suggestions as the address on Check Out.
     const WAIVER_Q = {
       types: "Medical equipment type",
       checkOut: "Check-out date (when will you be picking up the equipment?)",
@@ -1244,7 +1284,60 @@
       return { ticked: WAIVER_TYPES.filter(t => ticked.has(t)), other: other.join(", ") };
     }
     const todayYmd = () => { const t = new Date(); return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0"); };
-    const fmtYmd = s => { if (!s) return ""; const d = new Date(String(s) + "T12:00:00"); return isNaN(d) ? String(s) : d.toLocaleDateString(); };
+    // A date as a date box holds it: 2026-12-28. realDay() says whether that is a day on the calendar, and dateOk() also
+    // wants a sensible year, which catches a year typed as 26 or 20266. fmtYmd() writes such a date the way dates are
+    // written here (12/28/2026) and leaves anything else as it is: waivers saved before version 13 hold two of their
+    // dates as they were typed ("in two weeks").
+    const isYmd = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s == null ? "" : s));
+    const ymdDate = s => { const [y, m, d] = String(s).split("-").map(Number), t = new Date(2000, m - 1, d, 12); t.setFullYear(y); return t; };
+    const realDay = s => { if (!isYmd(s)) return false; const [y, m, d] = String(s).split("-").map(Number), t = ymdDate(s); return t.getFullYear() === y && t.getMonth() === m - 1 && t.getDate() === d; };
+    const dateOk = s => realDay(s) && String(s) >= "2000-01-01" && String(s) <= "2099-12-31";
+    const fmtYmd = s => { if (!s) return ""; return realDay(s) ? ymdDate(s).toLocaleDateString() : String(s); };
+
+    // ── PHONE NUMBERS ─────────────────────────────────────────────
+    // A phone number is written 732-555-5555, as in the examples on the forms. phoneNumber() takes a number written any
+    // of the usual ways and gives it back in that form, or "" if it is not a whole phone number: ten digits with the
+    // area code, with or without a 1 in front, with an extension if there is one. A number from another country starts
+    // with + and its country code, and is kept as it was typed.
+    function phoneNumber(v) {
+      const t = String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+      const m = t.match(/^(\+?)([\d\s().-]*\d)[\s,;]*(?:(?:x|ext\.?|extension)[\s.:]*(\d{1,6}))?$/i);
+      if (!m) return "";
+      let d = m[2].replace(/\D/g, "");
+      if (m[1] && d[0] !== "1") return d.length >= 8 && d.length <= 15 ? t : "";
+      if (d.length === 11 && d[0] === "1") d = d.slice(1);
+      if (d.length !== 10) return "";
+      return d.slice(0, 3) + "-" + d.slice(3, 6) + "-" + d.slice(6) + (m[3] ? " x" + m[3] : "");
+    }
+    // While a number is being typed, the dashes are put in for the person typing. Anything that is not plainly a US
+    // number in the making (letters, a + in front) is left exactly as typed. No area code starts with 1, so a 1 typed
+    // in front is the country code and is dropped; more than ten digits are shown bare, which looks as wrong as it is.
+    function phoneAsTyped(v) {
+      v = String(v == null ? "" : v);
+      if (!/^[\d\s().-]*$/.test(v)) return v;
+      let d = v.replace(/\D/g, "");
+      if (d.length >= 2 && d[0] === "1") d = d.slice(1);
+      if (d.length > 10) return d;
+      return d.length <= 3 ? d : d.length <= 6 ? d.slice(0, 3) + "-" + d.slice(3) : d.slice(0, 3) + "-" + d.slice(3, 6) + "-" + d.slice(6);
+    }
+    const PHONE_HELP = "Enter the whole phone number with its area code, like 732-555-5555. A number from another country starts with + and its country code.";
+    // The borrower's phone number, in the three places it is typed: Check Out, Edit Request and the waiver step.
+    const PHONE_BOXES = ["co-phone", "ec-phone", "wv-phone"];
+    document.addEventListener("input", e => {
+      const el = e.target;
+      if (!el || !PHONE_BOXES.includes(el.id) || e.isComposing) return;
+      let atEnd = true;
+      try { atEnd = el.selectionStart === el.value.length; } catch (x) {}
+      if (!atEnd) return;                // a correction in the middle of the number is left alone until the box is left
+      const tidy = phoneAsTyped(el.value);
+      if (tidy !== el.value) el.value = tidy;
+    });
+    document.addEventListener("change", e => {
+      const el = e.target;
+      if (!el || !PHONE_BOXES.includes(el.id)) return;
+      const whole = phoneNumber(el.value);
+      if (whole && whole !== el.value) el.value = whole;
+    });
 
     // Step 1: the borrower reads the waiver, answers the form's questions and agrees.
     window.doWaiver = function(callId) {
@@ -1253,8 +1346,10 @@
       if (waiverDone(call)) { viewWaiver(callId); return; }
       document.getElementById("modal-title").textContent = "Waiver — Request #" + call.callNumber;
       const types = waiverTypesFor(call.items), today = todayYmd();
-      const box = (id, label, value, type) => '<div class="form-group wq"><label for="' + id + '">' + escH(label) + ' *</label>' +
-        '<input type="' + (type || "text") + '" id="' + id + '" value="' + escH(value || "") + '"' + (type === "date" ? '' : ' placeholder="Your answer" maxlength="200"') + ' autocomplete="off"></div>';
+      // One question with its box. Each box is of the kind its answer is: a date, a phone number, or words.
+      const WORDS = ' placeholder="Your answer" maxlength="200"', A_DATE = ' min="2000-01-01" max="2099-12-31"';
+      const box = (id, label, value, type, more) => '<div class="form-group wq"><label for="' + id + '">' + escH(label) + ' *</label>' +
+        '<input type="' + (type || "text") + '" id="' + id + '" value="' + escH(value || "") + '"' + (more || (type === "date" ? A_DATE : WORDS)) + ' autocomplete="off"></div>';
       document.getElementById("modal-body").innerHTML =
         '<div style="font-size:.84rem;margin-bottom:8px;line-height:1.45;">For <b>' + escH(call.borrowerName || "the borrower") + '</b> to read and agree to. The equipment cannot be marked picked up until this is done.</div>' +
         '<div class="waiver-box" id="wv-text" style="max-height:34vh;">' + waiverHTML(WAIVER, false) + '</div>' +
@@ -1266,17 +1361,21 @@
           '<label class="wq-opt wq-other"><input type="checkbox" id="wv-type-other"' + (types.other ? ' checked' : '') + '> <span>Other:</span>' +
             '<input type="text" id="wv-type-other-text" value="' + escH(types.other) + '" maxlength="80" autocomplete="off" aria-label="Other medical equipment"></label>' +
           '<div class="field-note" id="wv-items">On this request: ' + escH((call.items || []).map(itemLabel).join(", ")) + '</div></div>' +
-        box("wv-checkout", WAIVER_Q.checkOut, "") +
-        box("wv-return", WAIVER_Q.estReturn, "") +
-        box("wv-name", WAIVER_Q.name, call.borrowerName) +
+        box("wv-checkout", WAIVER_Q.checkOut, "", "date") +
+        box("wv-return", WAIVER_Q.estReturn, "", "date") +
+        box("wv-name", WAIVER_Q.name, call.borrowerName, "text", WORDS + ' autocapitalize="words" spellcheck="false"') +
         box("wv-address", WAIVER_Q.address, call.location) +
-        box("wv-phone", WAIVER_Q.phone, call.callerPhone, "tel") +
-        box("wv-shul", WAIVER_Q.shul, "") +
+        box("wv-phone", WAIVER_Q.phone, phoneNumber(call.callerPhone) || call.callerPhone, "tel", ' placeholder="e.g. 732-555-5555" maxlength="40" inputmode="tel"') +
+        box("wv-shul", WAIVER_Q.shul, "", "text", WORDS + ' autocapitalize="words"') +
         box("wv-today", WAIVER_Q.today, today, "date") + '</div>' +
         '<div id="wv-err" style="color:var(--red);font-size:.82rem;min-height:18px;margin-top:8px;"></div>';
       // As on the form: writing something beside "Other" ticks it.
       const otherTick = document.getElementById("wv-type-other"), otherText = document.getElementById("wv-type-other-text");
       otherText.addEventListener("input", () => { if (otherText.value.trim()) otherTick.checked = true; });
+      // The equipment cannot come back before it goes out: once the check-out date is chosen, the calendar for the
+      // estimated return date starts there.
+      const outBox = document.getElementById("wv-checkout"), backBox = document.getElementById("wv-return");
+      outBox.addEventListener("change", () => { backBox.min = dateOk(outBox.value) ? outBox.value : "2000-01-01"; });
       // A question that was left out is marked where it is, as on the form; the mark goes once the question is answered.
       const form = document.getElementById("wv-form");
       const unmark = q => { if (q) { q.classList.remove("wq-bad"); q.querySelectorAll(".wq-msg").forEach(m => m.remove()); } };
@@ -1300,10 +1399,21 @@
         if (!picked.length && other === null) { stop(REQUIRED + ": " + WAIVER_Q.types, "wv-types"); return; }
         if (other === "") { stop("Write what the other equipment is, or untick Other.", "wv-type-other-text", "Write what the other equipment is, or untick Other."); return; }
         const answers = {};
-        for (const [key, id, label] of [["checkOutDate", "wv-checkout", WAIVER_Q.checkOut], ["estReturnDate", "wv-return", WAIVER_Q.estReturn], ["name", "wv-name", WAIVER_Q.name],
-          ["address", "wv-address", WAIVER_Q.address], ["phone", "wv-phone", WAIVER_Q.phone], ["shul", "wv-shul", WAIVER_Q.shul], ["todayDate", "wv-today", WAIVER_Q.today]]) {
+        const PART_DATE = "Enter the whole date: the month, the day and the year.", ODD_DATE = "Check this date, the year above all.", BACK_FIRST = "The estimated return date cannot be before the check-out date.";
+        for (const [key, id, label, kind] of [["checkOutDate", "wv-checkout", WAIVER_Q.checkOut, "date"], ["estReturnDate", "wv-return", WAIVER_Q.estReturn, "date"], ["name", "wv-name", WAIVER_Q.name],
+          ["address", "wv-address", WAIVER_Q.address], ["phone", "wv-phone", WAIVER_Q.phone, "phone"], ["shul", "wv-shul", WAIVER_Q.shul], ["todayDate", "wv-today", WAIVER_Q.today, "date"]]) {
+          const el = document.getElementById(id);
           answers[key] = val(id);
+          // A date box with only part of a date typed into it holds nothing, but it is not unanswered.
+          if (kind === "date" && !answers[key] && el.validity && el.validity.badInput) { stop(PART_DATE, id, PART_DATE); return; }
           if (!answers[key]) { stop(REQUIRED + ": " + label, id); return; }
+          if (kind === "date" && !dateOk(answers[key])) { stop(ODD_DATE, id, ODD_DATE); return; }
+          if (key === "estReturnDate" && answers.estReturnDate < answers.checkOutDate) { stop(BACK_FIRST, id, BACK_FIRST); return; }
+          if (kind === "phone") {
+            const whole = phoneNumber(answers[key]);
+            if (!whole) { stop(PHONE_HELP, id, PHONE_HELP); return; }
+            answers[key] = whole; el.value = whole;
+          }
         }
         const now = activeCallsMap[callId];
         if (!now) { err.textContent = "This request is no longer open."; return; }
@@ -1398,7 +1508,8 @@
       const callNum  = String(lastRequestNumber + 1);   // given automatically, in order
       const location = document.getElementById("co-location").value.trim();
       const member   = document.getElementById("co-member").value.trim();
-      const phone    = document.getElementById("co-phone").value.trim();
+      const typedPhone = document.getElementById("co-phone").value.trim();
+      const phone    = phoneNumber(typedPhone) || typedPhone;      // written 732-555-5555 when it is a whole number
       const notes    = document.getElementById("co-notes").value.trim();
       if (!requestsLoaded) { alert("Still loading. Try again in a moment."); return; }
       if (!member)   { alert("Volunteer name required."); return; }
@@ -1692,7 +1803,7 @@
         <div class="form-group"><label>Address</label>
           <input id="ec-location" type="text" value="${escH(call.location||'')}" autocomplete="off"></div>
         <div class="form-group"><label>Phone number</label>
-          <input id="ec-phone" type="tel" value="${escH(call.callerPhone||'')}"></div>
+          <input id="ec-phone" type="tel" value="${escH(call.callerPhone||'')}" placeholder="e.g. 732-555-5555"></div>
         <div class="form-group"><label>Notes</label>
           <input id="ec-notes" type="text" value="${escH(call.notes||'')}"></div>
       `;
@@ -1702,7 +1813,8 @@
         const callNumber  = call.callNumber;
         const memberName  = document.getElementById("ec-member").value.trim();
         const location    = document.getElementById("ec-location").value.trim();
-        const callerPhone = document.getElementById("ec-phone").value.trim();
+        const typedPhone  = document.getElementById("ec-phone").value.trim();
+        const callerPhone = phoneNumber(typedPhone) || typedPhone;      // written 732-555-5555 when it is a whole number
         const notes       = document.getElementById("ec-notes").value.trim();
         const borrowerName = document.getElementById("ec-borrower").value.trim();
         await updateDoc(doc(db,"calls",callId), { memberName, location, callerPhone, notes, borrowerName });
@@ -2984,7 +3096,7 @@
               BROKEN:"log-broken", MISSING:"log-broken",
               ADDED:"log-added", BULK_ADDED:"log-added",
               EDITED:"log-edited", DELETED:"log-deleted",
-              USER_ADDED:"log-added", USER_EDITED:"log-edited", USER_REMOVED:"log-deleted",
+              USER_ADDED:"log-added", USER_EDITED:"log-edited", USER_REMOVED:"log-deleted", TEMP_PASSWORD_GIVEN:"log-edited",
               IDS_GENERATED:"log-added", FORCE_CLOSED:"log-edited",
               LOCATION_ADDED:"log-added", LOCATION_EDITED:"log-edited", LOCATION_REMOVED:"log-deleted",
               ADDRESS_SUGGESTIONS_ON:"log-added", ADDRESS_SUGGESTIONS_OFF:"log-deleted"
@@ -3137,7 +3249,7 @@
           const daysOut = picked ? Math.floor((now-picked.getTime())/(1000*60*60*24)) : 0;
           rows.push([
             c.callNumber||"", STAGES[stageOf(c)].label, opened?opened.toLocaleString():"", picked?picked.toLocaleString():"", picked ? daysOut+" day"+(daysOut!==1?"s":"") : "",
-            c.borrowerName||"", c.location||"", c.callerPhone||"", (c.waiver && c.waiver.shul) || c.shul || "", (c.waiver && c.waiver.estReturnDate) || fmtYmd(c.estReturnDate), (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
+            c.borrowerName||"", c.location||"", c.callerPhone||"", (c.waiver && c.waiver.shul) || c.shul || "", fmtYmd((c.waiver && c.waiver.estReturnDate) || c.estReturnDate), (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
             (c.items||[]).map(i=>i.eqId||i.name).join(", "),
             c.notes||""
           ]);
@@ -3155,7 +3267,7 @@
           rows.push([
             c.callNumber||"", STAGES[stageOf(c)].label,
             opened?opened.toLocaleString():"", c.pickedUpAt ? new Date(c.pickedUpAt).toLocaleString() : "", closed?closed.toLocaleString():"",
-            c.borrowerName||"", c.location||"", c.callerPhone||"", (c.waiver && c.waiver.shul) || c.shul || "", (c.waiver && c.waiver.estReturnDate) || fmtYmd(c.estReturnDate), (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
+            c.borrowerName||"", c.location||"", c.callerPhone||"", (c.waiver && c.waiver.shul) || c.shul || "", fmtYmd((c.waiver && c.waiver.estReturnDate) || c.estReturnDate), (c.waiver && c.waiver.agreed ? "Yes" : "No"), c.memberName||"",
             (c.items||[]).map(i=>i.eqId||i.name).join(", "),
             c.notes||""
           ]);
@@ -3408,8 +3520,8 @@
             <option value="admin">Admin</option>
           </select></div>
         <div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:.82rem;color:var(--muted);margin-top:4px;line-height:1.5">
-          <svg class=ic aria-hidden=true><use href=#ic-lock></use></svg> They will get an email with a link to set their own password. It often lands in <b>Spam or Junk</b>, and the link stops working after a while.
-          If they miss it, they can get a new one on the sign-in page (Forgot Password?), or you can send one from their card here (Send Password Email).
+          <svg class=ic aria-hidden=true><use href=#ic-lock></use></svg> You will be shown a <b>temporary password</b> to text or tell them. They sign in with it and choose their own.
+          They are also emailed a link to set a password, but that email often lands in Spam or Junk, or does not arrive.
         </div>
         <div id="u-error" style="color:var(--red);font-size:.82rem;min-height:18px;margin-top:8px"></div>
       `;
@@ -3430,17 +3542,31 @@
       const allUsers=await getDocs(collection(db,"users"));
       let taken=false; allUsers.forEach(d=>{if(String(d.data().email||"").trim().toLowerCase()===email)taken=true;});
       if(taken){err.textContent=email+" is already a user.";return;}
+      const addBtn = document.getElementById("modal-confirm"); addBtn.disabled = true;     // one press makes one sign-in
       try {
-        const cred=await createUserWithEmailAndPassword(secondaryAuth,email,tempPassword());
-        await updateProfile(cred.user,{displayName:name});
-        await setDoc(doc(db,"users",cred.user.uid),{displayName:name,email,role,phone,createdAt:serverTimestamp(),createdBy:currentUser.displayName||currentUser.email});
+        const temp = tempPassword();
+        const cred=await createUserWithEmailAndPassword(secondaryAuth,email,temp);
+        try {
+          await updateProfile(cred.user,{displayName:name});
+          // The profile and the approved-list entry are saved together, at once: the person can sign in from this moment.
+          const b = writeBatch(db);
+          b.set(doc(db,"users",cred.user.uid),{displayName:name,email,role,phone,createdAt:serverTimestamp(),createdBy:currentUser.displayName||currentUser.email});
+          b.set(doc(db,"memberEmails",email),{role,updatedAt:serverTimestamp()});
+          // This email has a brand-new sign-in, so any note about a sign-in it had before (kept when a person is removed) is out of date.
+          (await getDocs(collection(db,"deletedAuthEmails"))).forEach(d => { if (String(d.data().email||"").trim().toLowerCase() === email) b.delete(d.ref); });
+          await b.commit();
+        } catch (saveErr) {
+          // Nothing was saved: take the new sign-in away again, so that a second try starts clean.
+          try { await deleteUser(cred.user); } catch (_) {}
+          try { await signOut(secondaryAuth); } catch (_) {}
+          throw saveErr;
+        }
         let mailed = "";
         try { await sendPasswordResetEmail(secondaryAuth,email); } catch (mailErr) { mailed = mailProblem(mailErr); }
         await signOut(secondaryAuth);
         await addLog({action:"USER_ADDED",equipmentName:name+" ("+email+") as "+roleVal,userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
-        closeModal(); window.loadUsers();
-        if (mailed) showToast(name+" was added, but the password email was not sent. "+mailed+" Then press Send Password Email on their card.", 12000);
-        else showToast(name+" added. They'll get an email to set their password.");
+        window.loadUsers();
+        showTempPassword({ name, email, temp, added: true, mailed });
       } catch(e) {
         if (e.code === "auth/email-already-in-use") {
           // The sign-in already exists. If this person was removed earlier, their old sign-in is on record:
@@ -3449,18 +3575,20 @@
             let oldUid = "";
             (await getDocs(collection(db,"deletedAuthEmails"))).forEach(d => { if (String(d.data().email||"").trim().toLowerCase() === email) oldUid = d.id; });
             if (!oldUid) { err.textContent = "That email already has a sign-in that was not made here. Delete it in Firebase (Authentication, Users), then add the person again."; return; }
-            await setDoc(doc(db,"users",oldUid),{displayName:name,email,role,phone,createdAt:serverTimestamp(),createdBy:currentUser.displayName||currentUser.email});
-            await deleteDoc(doc(db,"deletedAuthEmails",oldUid));
+            const b = writeBatch(db);
+            b.set(doc(db,"users",oldUid),{displayName:name,email,role,phone,createdAt:serverTimestamp(),createdBy:currentUser.displayName||currentUser.email});
+            b.delete(doc(db,"deletedAuthEmails",oldUid));
+            b.set(doc(db,"memberEmails",email),{role,updatedAt:serverTimestamp()});
+            await b.commit();
             let mailed = "";
             try { await sendPasswordResetEmail(secondaryAuth,email); } catch (mailErr) { mailed = mailProblem(mailErr); }
             await addLog({action:"USER_ADDED",equipmentName:name+" ("+email+") as "+roleVal+" (added again)",userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
             closeModal(); window.loadUsers();
-            if (mailed) showToast(name+" was added again, but the password email was not sent. "+mailed+" Then press Send Password Email on their card.", 12000);
-            else showToast(name+" added again. They'll get an email to set a new password.");
+            showToast(name+" was added again, with the sign-in they had before. "+(mailed ? "The password email was not sent. "+mailed : "They were emailed a link to set a new password.")+" For a temporary password, press Password on their card.", 12000);
           } catch(e2) { err.textContent = "Error: " + e2.message; }
         }
         else err.textContent="Error: "+e.message;
-      }
+      } finally { addBtn.disabled = false; }
     }
 
     window.editUser = async function(uid) {
@@ -3509,17 +3637,147 @@
       if(!confirm("Remove "+name+"?"))return;
       const snap = await getDoc(doc(db,"users",uid));
       const email = snap.data()?.email || "";
-      await deleteDoc(doc(db,"users",uid));
-      // Keep the removed person's sign-in id with their email, so that adding them again can give that sign-in its profile back
-      if (email) await setDoc(doc(db,"deletedAuthEmails",uid), { email, deletedAt: serverTimestamp(), deletedBy: currentUser.displayName||currentUser.email });
+      // One save: the profile goes, the person comes off the approved list at once, and their sign-in id is kept with
+      // their email, so that adding them again can give that sign-in its profile back.
+      const rb = writeBatch(db), offList = String(email).trim().toLowerCase();
+      rb.delete(doc(db,"users",uid));
+      if (offList) { rb.delete(doc(db,"memberEmails",offList)); rb.set(doc(db,"deletedAuthEmails",uid), { email, deletedAt: serverTimestamp(), deletedBy: currentUser.displayName||currentUser.email }); }
+      await rb.commit();
       await addLog({action:"USER_REMOVED",equipmentName:name+(email?" ("+email+")":""),userId:currentUser.uid,userName:currentUser.displayName||currentUser.email});
       closeModal(); window.loadUsers(); showToast(name+" removed.");
     };
 
-    window.sendReset = async function(email) {
-      try { await sendPasswordResetEmail(auth,email); showToast("Password email sent to "+email+". It often lands in Spam or Junk.", 6000); }
-      catch(e) { showToast("Not sent to "+email+". "+mailProblem(e), 9000); }
+    // ── TEMPORARY PASSWORD: THE WINDOWS ──────────────────────────
+    // Firebase's password email is not relied on. An Admin is shown a temporary password and passes it on by text
+    // message or phone. The person signs in with it and is made to choose their own (see login).
+    // It is never saved in the database or the activity log. It is kept in this page's memory only, so that it can be
+    // shown again until the page is closed or reloaded.
+    const _tempShown = {};                                      // email -> the temporary password made in this visit
+    function showTempPassword(o) {
+      _tempShown[o.email] = o.temp;
+      const site = location.origin + location.pathname;
+      const text = "Your sign-in for the Bikur Cholim of Raritan Valley equipment system:\n" + site + "\nEmail: " + o.email +
+        "\nTemporary password: " + o.temp + "\nYou will be asked to choose your own password when you sign in.";
+      const lead = o.again ? "This is the temporary password made for " + escH(o.name) + " a little while ago."
+        : o.added ? escH(o.name) + " was added." : escH(o.name) + " has a new sign-in.";
+      const mail = !o.added ? "" : o.mailed
+        ? '<div class="field-note" id="tp-mail" style="color:var(--orange);">The email with a password link was not sent. ' + escH(o.mailed) + ' The temporary password works without it.</div>'
+        : '<div class="field-note" id="tp-mail">They were also emailed a link to set a password. It often lands in Spam or Junk, or does not arrive. The temporary password works without it.</div>';
+      document.getElementById("modal-title").textContent = "Temporary Password";
+      document.getElementById("modal-body").innerHTML =
+        '<div id="tp-box"><div class="tp-lead">' + lead + ' Send them the message below. They sign in with the temporary password and are asked to choose their own.</div>' +
+        '<div class="tp-facts"><span>Email</span><b translate="no">' + escH(o.email) + '</b><span>Temporary password</span><b id="tp-pass" translate="no">' + escH(o.temp) + '</b></div>' +
+        '<textarea id="tp-text" readonly rows="7" spellcheck="false">' + escH(text) + '</textarea>' +
+        '<button class="tbtn tbtn-primary" id="tp-copy" style="width:100%;margin-top:8px;">Copy Message</button>' +
+        '<div id="tp-msg" style="font-size:.82rem;min-height:18px;margin-top:8px;line-height:1.4;"></div>' +
+        '<div class="field-note">The password is not saved anywhere. It can be shown again from Password on their card until this page is closed or reloaded.</div>' + mail + '</div>';
+      document.getElementById("tp-copy").onclick = async () => {
+        const msg = document.getElementById("tp-msg"), box = document.getElementById("tp-text");
+        let ok = false;
+        try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+        if (!ok) { try { box.focus(); box.select(); ok = document.execCommand("copy"); } catch (e) {} }
+        msg.style.color = ok ? "var(--green)" : "var(--orange)";
+        msg.textContent = ok ? "Copied. Paste it into a message to " + o.name + "." : "Could not copy by itself. Select the message above and copy it.";
+      };
+      const btn = document.getElementById("modal-confirm");
+      btn.textContent = "Done"; btn.style.display = ""; btn.disabled = false; btn.onclick = null; btn.onclick = () => closeModal();
+      document.getElementById("modal").style.display = "flex";
+      document.querySelector("#modal .modal-box").scrollTop = 0;
+    }
+
+    // The Password button on a person's card: the two ways to get them a password.
+    window.passwordHelp = async function(uid) {
+      const snap = await getDoc(doc(db, "users", uid));
+      if (!snap.exists()) { showToast("That person is no longer on the list."); return; }
+      const d = snap.data(), email = String(d.email || "").trim().toLowerCase(), name = d.displayName || email;
+      document.getElementById("modal-title").textContent = "Password";
+      const choices = uid === currentUser.uid
+        ? '<div class="field-note" id="pw-self">This is you. Change your own password under My Account.</div>'
+        : '<div class="pw-choice"><button class="tbtn tbtn-primary" id="pw-temp">Give a Temporary Password</button>' +
+            '<div class="field-note">You get a temporary password to text or tell them. They sign in with it and choose their own. No email is needed.</div></div>' +
+          (_tempShown[email] ? '<div class="pw-choice"><button class="tbtn tbtn-muted" id="pw-again">Show the Temporary Password Again</button>' +
+            '<div class="field-note">The one made a little while ago, in case it was not passed on yet.</div></div>' : '') +
+          '<div class="pw-choice"><button class="tbtn tbtn-muted" id="pw-mail">Email a Password Link</button>' +
+            '<div class="field-note">Firebase emails them a link to set a password. It often lands in Spam or Junk, or does not arrive, and the link stops working after a while.</div></div>';
+      document.getElementById("modal-body").innerHTML =
+        '<div id="pw-who"><b>' + escH(name) + '</b><span translate="no">' + escH(email) + '</span></div>' + choices +
+        '<div id="pw-msg" style="font-size:.84rem;min-height:18px;margin-top:6px;line-height:1.45;"></div>';
+      const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+      on("pw-temp", () => giveTempPassword(uid));
+      on("pw-again", () => showTempPassword({ name, email, temp: _tempShown[email], again: true }));
+      on("pw-mail", async () => {
+        const msg = document.getElementById("pw-msg"), btn = document.getElementById("pw-mail");
+        btn.disabled = true;
+        try { await sendPasswordResetEmail(auth, email); msg.style.color = "var(--green)"; msg.textContent = "Firebase accepted it for " + email + ". Whether it arrives cannot be seen from here: have them look in Spam or Junk too."; }
+        catch (e) { msg.style.color = "var(--red)"; msg.textContent = "Not sent. " + mailProblem(e); }
+        finally { btn.disabled = false; }
+      });
+      document.getElementById("modal-confirm").style.display = "none";      // nothing to confirm: Cancel closes it
+      document.getElementById("modal").style.display = "flex";
+      document.querySelector("#modal .modal-box").scrollTop = 0;
     };
+
+    // A temporary password for someone who is already on the list. A password can only be set while a sign-in is being
+    // made, so this makes the person a new sign-in and moves their profile to it. That works when their old sign-in is
+    // gone from Firebase; while it is still there, the window says how to delete it (nothing else can: the site has no
+    // way to change or delete another person's sign-in).
+    async function giveTempPassword(uid, again) {
+      const msg = document.getElementById("pw-msg"), btn = document.getElementById("pw-temp");
+      const snap = await getDoc(doc(db, "users", uid));
+      if (!snap.exists()) { msg.style.color = "var(--red)"; msg.textContent = "That person is no longer on the list."; return; }
+      const d = snap.data(), email = String(d.email || "").trim().toLowerCase(), name = d.displayName || email;
+      if (btn) btn.disabled = true;
+      msg.style.color = "var(--muted)"; msg.textContent = "Working…";
+      try {
+        const temp = tempPassword();
+        let cred;
+        try { cred = await createUserWithEmailAndPassword(secondaryAuth, email, temp); }
+        catch (e) {
+          if (e.code === "auth/email-already-in-use") { showOldSignInSteps(uid, name, email, again); return; }
+          throw e;
+        }
+        try {
+          await updateProfile(cred.user, { displayName: name });
+          // The same person with a new sign-in: the profile moves to it, and they are on the approved list at once.
+          const b = writeBatch(db);
+          b.set(doc(db, "users", cred.user.uid), { ...d, email, signInRemadeAt: serverTimestamp(), signInRemadeBy: currentUser.displayName || currentUser.email });
+          b.delete(doc(db, "users", uid));
+          b.set(doc(db, "memberEmails", email), { role: d.role || "member", updatedAt: serverTimestamp() });
+          // Any note about a sign-in this email had before is out of date now.
+          (await getDocs(collection(db, "deletedAuthEmails"))).forEach(n => { if (String(n.data().email || "").trim().toLowerCase() === email) b.delete(n.ref); });
+          await b.commit();
+        } catch (saveErr) {
+          // Nothing was saved: take the new sign-in away again, so that a second try starts clean.
+          try { await deleteUser(cred.user); } catch (_) {}
+          try { await signOut(secondaryAuth); } catch (_) {}
+          throw saveErr;
+        }
+        await signOut(secondaryAuth);
+        await addLog({ action: "TEMP_PASSWORD_GIVEN", equipmentName: name + " (" + email + ")", userId: currentUser.uid, userName: currentUser.displayName || currentUser.email });
+        window.loadUsers();
+        showTempPassword({ name, email, temp });
+      } catch (e) {
+        msg.style.color = "var(--red)"; msg.textContent = "Could not do it. " + ((e && e.code === "auth/network-request-failed") ? "No connection. Check the internet, then try again." : ((e && e.message) || "Try again."));
+        if (btn) btn.disabled = false;
+      }
+    }
+    function showOldSignInSteps(uid, name, email, stillThere) {
+      const link = "https://console.firebase.google.com/project/" + encodeURIComponent(firebaseConfig.projectId) + "/authentication/users";
+      document.getElementById("modal-title").textContent = "Password";
+      document.getElementById("modal-body").innerHTML =
+        '<div id="pw-old"><div class="tp-lead"><b>' + escH(name) + '</b> still has an earlier sign-in in Firebase, and a temporary password can only be made for a new one. ' +
+        'Delete the earlier one first. Their name, role and everything recorded here stay as they are.</div>' +
+        '<ol class="pw-steps"><li>Open Firebase\'s list of sign-ins: <a href="' + escH(link) + '" target="_blank" rel="noopener" id="pw-console">Authentication, Users</a>.</li>' +
+        '<li>Find <b translate="no">' + escH(email) + '</b>. At the end of its row, open the menu (three dots) and choose <b>Delete account</b>.</li>' +
+        '<li>Come back to this window and press <b>Try Again</b>.</li></ol>' +
+        '<div id="pw-msg" style="font-size:.84rem;min-height:18px;margin-top:6px;line-height:1.45;color:var(--red);">' +
+          (stillThere ? "Firebase still has the earlier sign-in for this email. Delete it there (step 2), then press Try Again." : "") + '</div></div>';
+      const btn = document.getElementById("modal-confirm");
+      btn.textContent = "Try Again"; btn.style.display = ""; btn.disabled = false; btn.onclick = null;
+      btn.onclick = async () => { btn.disabled = true; try { await giveTempPassword(uid, true); } finally { btn.disabled = false; } };
+      document.getElementById("modal").style.display = "flex";
+      document.querySelector("#modal .modal-box").scrollTop = 0;
+    }
 
     window.exportUsers = async function() {
       const snap = await getDocs(collection(db,"users"));
@@ -3576,7 +3834,7 @@
           </div>
           <div class="user-actions">
             <button class="user-btn" onclick="editUser('${u.id}')"><svg class=ic aria-hidden=true><use href=#ic-pencil></use></svg> Edit</button>
-            <button class="user-btn" onclick="sendReset('${escJ(u.email)}')"><svg class=ic aria-hidden=true><use href=#ic-mail></use></svg> Send Password Email</button>
+            <button class="user-btn" onclick="passwordHelp('${u.id}')"><svg class=ic aria-hidden=true><use href=#ic-key-round></use></svg> Password</button>
           </div>`;
         c.appendChild(card);
       });
@@ -3646,6 +3904,7 @@
           <input id="ma-email" type="email" value="${escH(d.email||"")}" disabled style="opacity:.6;cursor:not-allowed;background:var(--surface2);"></div>
         <div class="form-group"><label>Phone</label>
           <input id="ma-phone" type="tel" value="${(d.phone||"").replace(/"/g,"&quot;")}" placeholder="e.g. 732-555-5555"></div>
+        <button type="button" class="tbtn tbtn-muted" id="ma-password" style="width:100%;color:var(--text);margin-bottom:8px;" onclick="changeMyPassword()"><svg class=ic aria-hidden=true><use href=#ic-lock></use></svg> Change My Password</button>
         <div id="ma-status" style="font-size:.78rem;color:var(--muted);min-height:1.2em;"></div>
       `;
       document.getElementById("modal-confirm").textContent = "Save";
@@ -3669,7 +3928,7 @@
     // The key is not in this file. An Admin pastes it in Settings and it is kept in the database (settings/maps),
     // where only signed-in, approved people can read it. With no key saved, the address boxes are ordinary text
     // boxes and Google is never contacted.
-    const ADDRESS_BOXES = ["co-location", "ec-location", "loc-new-details", "loc-edit-details"];
+    const ADDRESS_BOXES = ["co-location", "ec-location", "wv-address", "loc-new-details", "loc-edit-details"];
     let _mapsKey = "";               // the key saved in Settings ("" = address suggestions are off)
     let _mapsKeyError = "";          // why the saved key could not be read, when it could not
     let _mapsLoad = null;            // set once Google Maps has been asked for; it can be loaded once per page, with one key
@@ -3890,7 +4149,7 @@
       box.addEventListener("mousedown", e => e.preventDefault());        // keeps the cursor in the box while a suggestion is pressed
       box.addEventListener("click", e => { const opt = e.target.closest(".addr-opt"); if (opt) choose(Number(opt.dataset.i)); });
     }
-    // Two of the address boxes live in pop-up windows that are made afresh each time, so each is set up when it is first used.
+    // Some of the address boxes live in pop-up windows that are made afresh each time, so each is set up when it is first used.
     document.addEventListener("focusin", e => { if (_mapsKey && e.target && ADDRESS_BOXES.includes(e.target.id)) attachAddressSuggest(e.target); });
 
     // Settings: the key, and whether Google accepts it
@@ -4016,6 +4275,52 @@
       _lookupSyncTimer = setTimeout(() => window.syncApprovedList().catch(e => console.warn("approved-list sync:", e)), 3000);
     };
 
+    // ── CHOOSE YOUR OWN PASSWORD ─────────────────────────────────
+    // Shown over the app to someone who has just signed in with a temporary password: they cannot go on until they
+    // have chosen their own. Also opened from My Account by anyone who wants to change theirs. No email is involved.
+    function showOwnPassword(byChoice) {
+      if (document.getElementById("force-pw")) return;
+      const o = document.createElement("div");
+      o.id = "force-pw";
+      o.style.cssText = "position:fixed;inset:0;z-index:5000;background:rgba(10,15,20,.85);display:flex;align-items:center;justify-content:center;padding:20px;";
+      o.innerHTML = '<form id="fp-form" autocomplete="on" style="background:var(--surface);border:1px solid var(--border);border-top:3px solid var(--sky);border-radius:12px;max-width:380px;width:100%;padding:22px;max-height:92vh;overflow-y:auto;box-sizing:border-box;">' +
+        '<div id="fp-title" style="font-family:Barlow Condensed,sans-serif;font-size:1.25rem;font-weight:700;color:var(--sky);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px;">' + (byChoice ? "Change your password" : "Choose your own password") + '</div>' +
+        '<div id="fp-lead" style="font-size:.88rem;color:var(--text);line-height:1.5;margin-bottom:14px;">' + (byChoice ? "Choose a new password. You will sign in with it from now on." : "You signed in with a temporary password. Choose your own password now. You will sign in with it from here on.") + '</div>' +
+        '<input type="email" id="fp-user" name="username" autocomplete="username" value="' + escH((auth.currentUser && auth.currentUser.email) || "") + '" readonly tabindex="-1" style="display:none;">' +
+        '<div class="form-group"><label for="fp-1">New password</label><input type="password" id="fp-1" name="new-password" autocomplete="new-password"></div>' +
+        '<div class="form-group"><label for="fp-2">The same password again</label><input type="password" id="fp-2" name="new-password-again" autocomplete="new-password"></div>' +
+        '<label style="display:flex;align-items:center;gap:8px;font-size:.8rem;color:var(--muted);margin:-4px 0 10px;cursor:pointer;text-transform:none;letter-spacing:0;"><input type="checkbox" id="fp-show" style="width:18px;height:18px;margin:0;accent-color:var(--sky);"> Show what I type</label>' +
+        '<div style="font-size:.75rem;color:var(--muted);margin:0 0 12px;">At least 8 characters.</div>' +
+        '<div id="fp-err" style="font-size:.82rem;color:var(--red);min-height:18px;margin-bottom:8px;line-height:1.4;"></div>' +
+        '<button type="submit" class="tbtn tbtn-primary" id="fp-save" style="width:100%;margin-bottom:8px;">Save My Password</button>' +
+        '<button type="button" class="tbtn tbtn-muted" id="fp-out" style="width:100%;">' + (byChoice ? "Cancel" : "Sign Out") + '</button></form>';
+      document.body.appendChild(o);
+      document.getElementById("fp-out").onclick = () => { o.remove(); if (!byChoice) { _mustChangePassword = false; window.logout(); } };
+      document.getElementById("fp-show").onchange = e => { for (const id of ["fp-1", "fp-2"]) document.getElementById(id).type = e.target.checked ? "text" : "password"; };
+      const save = document.getElementById("fp-save");
+      document.getElementById("fp-form").onsubmit = async ev => {
+        ev.preventDefault();
+        const a = document.getElementById("fp-1").value, b = document.getElementById("fp-2").value, err = document.getElementById("fp-err");
+        err.textContent = "";
+        if (a.length < 8) { err.textContent = "Use at least 8 characters."; return; }
+        if (a !== a.trim()) { err.textContent = "A password cannot begin or end with a space."; return; }
+        if (isTempPassword(a.toLowerCase())) { err.textContent = "Choose a password of your own, not one shaped like the temporary one."; return; }
+        if (a !== b) { err.textContent = "The two passwords don't match."; return; }
+        save.disabled = true;
+        try { await updatePassword(auth.currentUser, a); _mustChangePassword = false; o.remove(); showToast("Password saved. Sign in with it from now on.", 6000); }
+        catch(e) {
+          const code = (e && e.code) || "";
+          err.textContent = code === "auth/weak-password" ? "That password is too weak. Make it longer."
+            : code === "auth/requires-recent-login" ? "Firebase wants a fresh sign-in first. Sign out, sign in again, and then choose your password."
+            : code === "auth/network-request-failed" ? "No connection. Check the internet, then press Save again."
+            : "Could not save" + (code ? " (" + code.replace("auth/", "") + ")" : "") + ". Sign out, sign in again, then try.";
+        }
+        finally { save.disabled = false; }
+      };
+      setTimeout(() => { const f = document.getElementById("fp-1"); if (f) f.focus(); }, 50);
+    }
+    window.changeMyPassword = function() { closeModal(); showOwnPassword(true); };
+
     // ── FIRST-TIME SETUP (brand-new database only) ───────────────
     // A new database has no accounts, so nobody could sign in or add users. Until setup is finished
     // (the record "setup/done" doesn't exist yet), this page offers to create the first Admin.
@@ -4111,8 +4416,10 @@
       const box = document.querySelector("#modal .modal-box"); if (box) box.scrollTop = 0;
       document.getElementById("modal").style.display="none";
       document.getElementById("modal-confirm").style.display="";
+      document.getElementById("modal-confirm").disabled = false;
+      if (document.getElementById("tp-box")) document.getElementById("modal-body").innerHTML = "";   // a temporary password does not stay behind in the page
     };
-    window.addEventListener("click", e=>{ if(e.target.id==="modal" && !document.getElementById("wv-form")) closeModal(); });
+    window.addEventListener("click", e=>{ if(e.target.id==="modal" && !document.getElementById("wv-form") && !document.getElementById("tp-box")) closeModal(); });
 
     let _toastTimer = null;
     function showToast(msg, ms) {
@@ -4123,6 +4430,9 @@
     window.filterInventory=function(){renderInventory();};
 
     checkFirstTimeSetup();
+    // The app has started: the stand-ins above are replaced, and their message, if it was already up, goes.
+    window.__bcStarted = true;
+    { const e = document.getElementById("l-error"); if (e && /could not load its sign-in service/.test(e.textContent)) e.textContent = ""; }
   </script>
 
   <style>
@@ -4536,12 +4846,32 @@
     .wq-msg{color:var(--red);font-size:.8rem;line-height:1.35;margin-top:6px;}
     .wq-bad input[type=text],.wq-bad input[type=tel],.wq-bad input[type=date]{border-color:var(--red);}
     #wv-agree.wq-bad{border-color:var(--red);}
+    /* every box under a question is the same height: a date box is a little taller than a box for words by nature, and
+       one with no date in it yet can shrink on an iPhone. Its date is written from the left, like every other answer. */
+    #wv-form .form-group.wq input{min-height:41px;}
+    #wv-form input[type=date]::-webkit-date-and-time-value{text-align:left;}
     /* the waiver's two windows are wider than the others where there is room: the questions are long */
     .modal-box:has(#wv-form),.modal-box:has(.waiver-facts){max-width:640px;}
     /* the saved waiver: the form's questions are long, so the question column wraps instead of squeezing the answers */
     #modal-body .waiver-facts{grid-template-columns:fit-content(46%) 1fr;gap:6px 12px;line-height:1.35;}
     /* CHECK OUT: one form. The equipment part sits in the same box as the request, under its own heading. */
     .co-form h3.co-sub{margin-top:22px;}
+    /* TEMPORARY PASSWORD: the windows */
+    .tp-lead{font-size:.86rem;line-height:1.5;margin-bottom:12px;}
+    .tp-facts{background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px 12px 4px;margin-bottom:10px;}
+    .tp-facts span{display:block;font-size:.7rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:1px;}
+    .tp-facts b{display:block;font-size:.9rem;margin-bottom:8px;word-break:break-all;user-select:all;}
+    #tp-pass{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:1.3rem;letter-spacing:.04em;color:var(--sky);white-space:nowrap;word-break:normal;}
+    #tp-text{width:100%;box-sizing:border-box;padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:'Barlow',sans-serif;font-size:.84rem;line-height:1.45;resize:vertical;}
+    #pw-who{display:flex;flex-direction:column;gap:2px;margin-bottom:14px;font-size:.9rem;}
+    #pw-who span{color:var(--muted);font-size:.82rem;word-break:break-all;}
+    .pw-choice{margin-bottom:14px;}
+    .pw-choice .tbtn{width:100%;white-space:normal;line-height:1.25;}
+    .pw-choice .tbtn-muted{color:var(--text);}
+    .pw-choice .field-note{margin-top:6px;}
+    .pw-steps{margin:0 0 4px 20px;padding:0;font-size:.86rem;line-height:1.5;}
+    .pw-steps li{margin-bottom:8px;}
+    .pw-steps a{color:var(--sky);font-weight:600;}
     /* STORAGE LOCATIONS */
     .loc-filter-row{margin:-6px 0 14px;}
     .loc-filter-row select{width:100%;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:'Barlow',sans-serif;font-size:.9rem;outline:none;}
@@ -4635,8 +4965,8 @@
 <symbol id="ic-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
 <symbol id="ic-hourglass" viewBox="0 0 24 24"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></symbol>
 <symbol id="ic-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="ic-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
 <symbol id="ic-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
-<symbol id="ic-mail" viewBox="0 0 24 24"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></symbol>
 <symbol id="ic-map-pin" viewBox="0 0 24 24"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></symbol>
 <symbol id="ic-package" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></symbol>
 <symbol id="ic-package-check" viewBox="0 0 24 24"><path d="M12 22V12"/><path d="m16 17 2 2 4-4"/><path d="M21 11.127V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.32-.753"/><path d="M3.29 7 12 12l8.71-5"/><path d="m7.5 4.27 8.997 5.148"/></symbol>
@@ -4685,7 +5015,7 @@
     <button class="login-btn" onclick="login()">Sign In</button>
     <button class="forgot-btn" onclick="forgotPassword()">Forgot Password?</button>
     <div id="l-error"></div>
-    <div class="login-help"><b>First time here?</b> Type your email, then press Forgot Password above. You will be emailed a link to set your password. It can take a few minutes, and it often lands in Spam or Junk.</div>
+    <div class="login-help"><b>First time here?</b> Sign in with the temporary password you were sent. You will be asked to choose your own. If you were not sent one, type your email and press Forgot Password above to be emailed a link. It often lands in Spam or Junk.</div>
   </div>
 </div>
 
